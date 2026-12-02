@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { BrokerRequestError, MissingCredentialsError } from "../errors.js";
 import type { Account, Position, Trade } from "../schema.js";
 import { asFiniteNumber, rejectResponse } from "./http.js";
+import { hostFor } from "../modes.js";
 import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
 
 /*
@@ -18,8 +19,6 @@ import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
   the open positions.
 */
 
-const BINANCE_API = "https://api.binance.com";
-const BINANCE_FUTURES_API = "https://fapi.binance.com";
 /** Valued at face value. BFUSD is redeemable 1:1 for USDT. */
 const STABLECOINS = new Set(["USDT", "USDC", "FDUSD", "BFUSD"]);
 
@@ -304,7 +303,7 @@ const fetchBnbHours = async (ctx: FetchContext, trades: BinanceFuturesTrade[]): 
     const end = start + (PAGE_LIMIT - 1) * HOUR_MS;
     const response = await throttledFetch(
       ctx,
-      () => `${BINANCE_API}/api/v3/klines?symbol=BNBUSDT&interval=1h&startTime=${start}&endTime=${end}&limit=${PAGE_LIMIT}`,
+      () => `${hostFor("binance", "spot", ctx.mode)}/api/v3/klines?symbol=BNBUSDT&interval=1h&startTime=${start}&endTime=${end}&limit=${PAGE_LIMIT}`,
     );
     if (!response.ok) rejectBinance("Binance", response);
     for (const kline of (await response.json()) as unknown[][]) {
@@ -323,7 +322,7 @@ const fetchFutures = async (
   apiSecret: string,
 ): Promise<BinanceRaw["futures"]> => {
   const call = (path: string, params?: Record<string, string>) =>
-    throttledFetch(ctx, () => `${BINANCE_FUTURES_API}${path}?${signedQuery(apiSecret, params)}`, {
+    throttledFetch(ctx, () => `${hostFor("binance", "futures", ctx.mode)}${path}?${signedQuery(apiSecret, params)}`, {
       headers: { "X-MBX-APIKEY": apiKey },
     });
   const list = async <T>(path: string, params?: Record<string, string>): Promise<T[]> => {
@@ -422,14 +421,14 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
     throw new MissingCredentialsError("binance", "Binance connection is missing its API key or secret");
   }
 
-  const response = await throttledFetch(ctx, () => `${BINANCE_API}/api/v3/account?${signedQuery(apiSecret)}`, {
+  const response = await throttledFetch(ctx, () => `${hostFor("binance", "spot", ctx.mode)}/api/v3/account?${signedQuery(apiSecret)}`, {
     headers: { "X-MBX-APIKEY": apiKey },
   });
   if (!response.ok) rejectBinance("Binance", response);
   const account = (await response.json()) as BinanceAccount;
 
   const usdtPrices: Record<string, number> = {};
-  const pricesResponse = await throttledFetch(ctx, () => `${BINANCE_API}/api/v3/ticker/price`);
+  const pricesResponse = await throttledFetch(ctx, () => `${hostFor("binance", "spot", ctx.mode)}/api/v3/ticker/price`);
   if (pricesResponse.ok) {
     const rows = (await pricesResponse.json()) as { symbol: string; price: string }[];
     for (const row of rows) {

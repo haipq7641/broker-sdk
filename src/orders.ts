@@ -32,6 +32,8 @@ export type {
 export { LiveTradingBlockedError, validateOrderRequest } from "./orders/types.js";
 export { LIVE_TRADING_ACKNOWLEDGEMENT, normalizeAlpacaOrder } from "./orders/alpaca.js";
 export { normalizeTradierOrder } from "./orders/tradier.js";
+export type { Mode } from "./modes.js";
+export { assertLiveAcknowledged, type TradingModeOptions } from "./orders/mode.js";
 
 export type TradingConnectOptions =
   | ({ broker: "alpaca" } & AlpacaTradingOptions)
@@ -44,8 +46,8 @@ export type TradingConnectOptions =
  * - `alpaca`: paper keys connect directly; live keys additionally require
  *   `acknowledgeLiveTrading` set to the exact `LIVE_TRADING_ACKNOWLEDGEMENT`
  *   sentence.
- * - `binance`: Spot Testnet only — the connection is pinned to
- *   testnet.binance.vision, so live orders are impossible by construction.
+ * - `binance`: `mode` "demo" (default) is pinned to the Spot Testnet;
+ *   "live" reaches api.binance.com and requires `acknowledgeLiveTrading`.
  * - `tradier`: sandbox only — the connection is pinned to the sandbox host,
  *   so live orders are impossible by construction.
  */
@@ -58,6 +60,6 @@ export const connectTrading = (options: TradingConnectOptions): TradingConnectio
     case "tradier":
       return connectTradierTrading(options);
     default:
-      throw new BrokerError(String((options as { broker: string }).broker), "Order placement supports alpaca, binance (Spot Testnet), and tradier (sandbox) so far — see docs/orders-rfc.md for the rollout");
+      throw new BrokerError(String((options as { broker: string }).broker), "Order placement supports alpaca, binance, and tradier (sandbox) so far — see docs/orders-rfc.md for the rollout");
   }
 };

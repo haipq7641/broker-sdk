@@ -1,3 +1,4 @@
+import type { Mode } from "../modes.js";
 import type { Account, Bar, BarsRequest, CredentialField } from "../schema.js";
 
 export type Credentials = Record<string, string>;
@@ -12,6 +13,8 @@ export type FetchContext = {
   fetch: typeof globalThis.fetch;
   /** ISO 8601 lower bound for trade history an adapter pages through; others ignore it. */
   historySince?: string;
+  /** KVN fork: test network (demo, the default) or production (live); Providers without a switch ignore it. */
+  mode?: Mode;
 };
 
 export type AdapterFetchResult<Raw> = {

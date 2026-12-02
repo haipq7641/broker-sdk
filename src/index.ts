@@ -2,12 +2,14 @@ import { adapters, getAdapter, type AnyBrokerAdapter, type BrokerId } from "./ad
 import type { Credentials, FetchContext } from "./adapters/types.js";
 import { BrokerError, UnsupportedCapabilityError } from "./errors.js";
 import { ibkrTimeZone } from "./adapters/ibkr-time.js";
+import { MODE_HOSTS, type Mode, type TestNetworkName } from "./modes.js";
 import type { Bar, BarsRequest, BrokerSnapshot, CredentialField } from "./schema.js";
 
 export * from "./schema.js";
 export * from "./errors.js";
 export { adapters, getAdapter } from "./adapters/index.js";
 export type { AnyBrokerAdapter, BrokerAdapter, BrokerId } from "./adapters/index.js";
+export type { Mode, TestNetworkName } from "./modes.js";
 export type { Credentials, FetchContext, NormalizationContext } from "./adapters/types.js";
 
 /** The exact credential fields each broker needs, typed per broker. */
@@ -57,6 +59,8 @@ export type ConnectOptions<B extends BrokerId = BrokerId> = {
    * recent fills; leave it out for the adapter's first-sync lookback.
    */
   historySince?: string;
+  /** KVN fork: "demo" (default) reads the Provider's test network, "live" its production hosts. */
+  mode?: Mode;
   /**
    * Called when a fetch rotates the stored credentials (e.g. Questrade
    * refresh tokens are single-use). Persist the new value here, or the next
@@ -105,6 +109,7 @@ const createConnection = (adapter: AnyBrokerAdapter, options: ConnectOptions): B
   const ctx: FetchContext = {
     fetch: options.fetch ?? globalThis.fetch,
     ...(options.historySince !== undefined ? { historySince: options.historySince } : {}),
+    mode: options.mode ?? "demo",
   };
   const normalization = adapter.id === "ibkr-flex"
     ? { statementTimeZone: ibkrTimeZone(options.statementTimeZone) }
@@ -200,6 +205,18 @@ export type BrokerInfo = {
   readOnlySetup: string;
   /** True when `connection.fetchBars` is backed by a real market-data endpoint. */
   supportsBars: boolean;
+  /**
+   * KVN fork: modes `connect`/`portfolio.add` accept; ["live"] means the
+   * Provider has no test-network switch. Always set by `listBrokers()`.
+   */
+  modes?: Mode[];
+  /** KVN fork: the Provider's own name for its test network (demo mode), when it has one. */
+  testNetworkName?: TestNetworkName;
+};
+
+const modesOf = (id: BrokerId): Pick<BrokerInfo, "modes" | "testNetworkName"> => {
+  const hosts = (MODE_HOSTS as Partial<Record<BrokerId, { testNetworkName: TestNetworkName }>>)[id];
+  return hosts ? { modes: ["demo", "live"], testNetworkName: hosts.testNetworkName } : { modes: ["live"] };
 };
 
 /** Every supported broker with its credential fields and read-only setup guide. */
@@ -212,5 +229,6 @@ export const listBrokers = (): BrokerInfo[] =>
       credentials: adapter.credentials,
       readOnlySetup: adapter.readOnlySetup,
       supportsBars: typeof adapter.fetchBars === "function",
+      ...modesOf(id),
     };
   });

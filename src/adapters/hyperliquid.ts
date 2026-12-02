@@ -1,5 +1,6 @@
 import { MissingCredentialsError } from "../errors.js";
 import type { Account, Position, Trade } from "../schema.js";
+import { hostFor } from "../modes.js";
 import { asFiniteNumber, rejectResponse } from "./http.js";
 import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
 
@@ -12,7 +13,6 @@ import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
   spot come back as two accounts.
 */
 
-const HYPERLIQUID_API = "https://api.hyperliquid.xyz";
 const WALLET_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 
 type HlMarginSummary = { accountValue?: string };
@@ -127,7 +127,7 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
   const address = walletAddress.toLowerCase();
 
   const info = async <T>(body: Record<string, string>): Promise<T> => {
-    const response = await ctx.fetch(`${HYPERLIQUID_API}/info`, {
+    const response = await ctx.fetch(`${hostFor("hyperliquid", "api", ctx.mode)}/info`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

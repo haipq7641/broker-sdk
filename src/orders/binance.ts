@@ -2,15 +2,16 @@ import { createHmac } from "node:crypto";
 
 import { asFiniteNumber, rejectResponse } from "../adapters/http.js";
 import { BrokerError, MissingCredentialsError } from "../errors.js";
+import { hostFor } from "../modes.js";
+import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
 import { validateOrderRequest, type Order, type OrderStatus, type TradingConnection } from "./types.js";
 
 /*
-  Binance order placement — SPOT TESTNET ONLY in this version. The connection
-  is pinned to testnet.binance.vision (a module constant with no override
-  option anywhere in the options type), which only accepts testnet keys, so
-  live orders are impossible by construction (a production key simply fails
-  auth). Live enablement follows the acknowledgement design in
-  docs/orders-rfc.md once the testnet surface has soaked.
+  Binance order placement. KVN fork: `mode` "demo" (the default) pins the
+  connection to the Spot Testnet (testnet.binance.vision), which only accepts
+  testnet keys; "live" uses api.binance.com and connects only with the exact
+  LIVE_TRADING_ACKNOWLEDGEMENT (assertLiveAcknowledged). No option overrides
+  the host.
 
   Spot market and limit orders only, quantity-sized. Two Binance quirks are
   surfaced honestly rather than papered over:
@@ -24,8 +25,6 @@ import { validateOrderRequest, type Order, type OrderStatus, type TradingConnect
     the OrderRequest "day" default — and an explicit "day" is rejected
     rather than silently upgraded to an order that never expires.
 */
-
-const BINANCE_TESTNET_API = "https://testnet.binance.vision";
 
 type BinanceOrderRow = {
   symbol?: string;
@@ -95,9 +94,9 @@ const splitOrderId = (compositeId: string): { symbol: string; idPart: string } =
 const idParam = (idPart: string): Record<string, string> =>
   /^\d+$/.test(idPart) ? { orderId: idPart } : { origClientOrderId: idPart };
 
-export type BinanceTradingOptions = {
+export type BinanceTradingOptions = TradingModeOptions & {
   credentials: {
-    /** SPOT TESTNET keys from testnet.binance.vision — production keys fail against the testnet host. */
+    /** Keys for the mode's host: Spot Testnet keys in demo (testnet.binance.vision), production keys in live. */
     apiKey: string;
     apiSecret: string;
   };
@@ -108,8 +107,10 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
   const apiKey = options.credentials.apiKey?.trim();
   const apiSecret = options.credentials.apiSecret?.trim();
   if (!apiKey || !apiSecret) {
-    throw new MissingCredentialsError("binance", "Binance trading connection is missing its testnet API key or secret");
+    throw new MissingCredentialsError("binance", "Binance trading connection is missing its API key or secret");
   }
+  assertLiveAcknowledged("binance", options);
+  const host = hostFor("binance", "spot", options.mode);
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
   // Every call is signed: hex HMAC-SHA256 over the full query string
@@ -117,17 +118,17 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
   const call = async <T>(method: "GET" | "POST" | "DELETE", path: string, params: Record<string, string>): Promise<T> => {
     const query = new URLSearchParams({ ...params, recvWindow: "10000", timestamp: String(Date.now()) }).toString();
     const signature = createHmac("sha256", apiSecret).update(query).digest("hex");
-    const response = await fetchImpl(`${BINANCE_TESTNET_API}${path}?${query}&signature=${signature}`, {
+    const response = await fetchImpl(`${host}${path}?${query}&signature=${signature}`, {
       method,
       headers: { "X-MBX-APIKEY": apiKey },
     });
-    if (!response.ok) rejectResponse("binance", "Binance testnet", response);
+    if (!response.ok) rejectResponse("binance", options.mode === "live" ? "Binance" : "Binance testnet", response);
     return (await response.json()) as T;
   };
 
   return {
     broker: "binance",
-    environment: "sandbox",
+    environment: options.mode === "live" ? "live" : "sandbox",
     placeOrder: async (request) => {
       validateOrderRequest("binance", request, { notional: false });
       const timeInForce = request.timeInForce ?? "gtc"; // see header: Binance spot has no day orders

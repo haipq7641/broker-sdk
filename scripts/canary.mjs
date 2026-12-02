@@ -1,7 +1,7 @@
 // Daily canary: run every adapter with LuxAlgo-held paper/sandbox
 // credentials from the environment and assert the normalized output still
 // holds its invariants. A broker renaming a field overnight turns this red
-// by morning. Requires a build first: `pnpm build && node scripts/canary.mjs`.
+// by morning. Requires a build first: `bun run build && bun scripts/canary.mjs`.
 //
 // Credentials use the same convention as the @luxalgo/mcp broker tools:
 //   BROKERS_<BROKER-ID>_<FIELD>  (BROKERS_ALPACA_API_KEY, …)

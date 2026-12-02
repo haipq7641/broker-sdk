@@ -18,15 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Run canary
         id: canary
         env:
@@ -54,7 +48,7 @@ jobs:
           BROKERS_TRADING212_API_KEY: ${{ secrets.BROKERS_TRADING212_API_KEY }}
           BROKERS_WEBULL_API_KEY: ${{ secrets.BROKERS_WEBULL_API_KEY }}
           BROKERS_WEBULL_API_SECRET: ${{ secrets.BROKERS_WEBULL_API_SECRET }}
-        run: set -o pipefail && node scripts/canary.mjs | tee canary-output.md
+        run: set -o pipefail && bun scripts/canary.mjs | tee canary-output.md
       - name: File issue on failure
         if: failure()
         uses: actions/github-script@v7

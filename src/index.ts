@@ -27,7 +27,7 @@ export type BrokerCredentials = {
     environment?: "production" | "sandbox";
   };
   gemini: { apiKey: string; apiSecret: string };
-  hyperliquid: { walletAddress: string };
+  hyperliquid: { walletAddress: string; apiWalletKey?: string };
   "ibkr-flex": { flexToken: string; flexQueryId: string };
   kraken: { apiKey: string; apiSecret: string };
   kucoin: { apiKey: string; apiSecret: string; passphrase: string };

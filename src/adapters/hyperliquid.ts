@@ -148,7 +148,11 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
 export const hyperliquid: BrokerAdapter<HyperliquidRaw> = {
   id: "hyperliquid",
   displayName: "Hyperliquid",
-  credentials: [{ key: "walletAddress", label: "Wallet address (0x…)", secret: false }],
+  credentials: [
+    { key: "walletAddress", label: "Wallet address (0x…)", secret: false },
+    // KVN fork: only order placement (@luxalgo/broker-sdk/orders) uses it; the read side never does.
+    { key: "apiWalletKey", label: "API Wallet private key (optional, only to place orders)", secret: true },
+  ],
   readOnlySetup:
     "No API key at all — the public info endpoint serves any wallet address, so the connection holds nothing that could ever trade or move funds.",
   fetchRaw,

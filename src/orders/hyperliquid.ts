@@ -1,0 +1,237 @@
+import { rejectResponse } from "../adapters/http.js";
+import { BrokerError, MissingCredentialsError } from "../errors.js";
+import { hostFor } from "../modes.js";
+import {
+  cancelAction,
+  orderAction,
+  signL1Action,
+  updateLeverageAction,
+  type HyperliquidOrderInput,
+  type HyperliquidTif,
+} from "./hyperliquid-signing.js";
+import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
+import { validateOrderRequest, type Order, type OrderRequest, type TimeInForce, type TradingConnection } from "./types.js";
+
+/*
+  KVN fork: Hyperliquid order placement, signed with an API Wallet (agent)
+  key. `mode` "demo" (the default) trades on testnet and signs with source
+  "b"; "live" trades on mainnet, signs with source "a", and connects only with
+  the exact LIVE_TRADING_ACKNOWLEDGEMENT. Market and rounding rules are
+  ported from KVN's src/lib/manual-order.ts.
+
+  - `symbol` is the coin ("BTC"); `marketType` picks perp (default) or spot.
+  - A market order is an IOC limit 5% through the mid, as Hyperliquid's own SDK does.
+  - Time-in-force is gtc (default), ioc or alo; Hyperliquid has no day or fok.
+  - Order.id is the composite "COIN:oid" with Hyperliquid's coin key ("BTC"
+    perp, "@7" spot), which is what cancelOrder takes back.
+*/
+
+export type HyperliquidMarketType = "perp" | "spot";
+
+export type HyperliquidMeta = {
+  universe: { name: string; szDecimals: number; maxLeverage: number }[];
+};
+export type HyperliquidSpotMeta = {
+  tokens: { name: string; szDecimals: number; index: number }[];
+  universe: { name: string; tokens: number[]; index: number }[];
+};
+export type HyperliquidMarket = {
+  asset: number;
+  /** The name Hyperliquid's info endpoints key this market by ("BTC" perp, "@7" spot). */
+  coin: string;
+  szDecimals: number;
+  maxLeverage: number;
+  spot: boolean;
+};
+
+export const resolveMarket = (
+  coin: string,
+  marketType: HyperliquidMarketType,
+  meta: HyperliquidMeta,
+  spotMeta: HyperliquidSpotMeta,
+): HyperliquidMarket => {
+  if (marketType === "perp") {
+    const i = meta.universe.findIndex((u) => u.name === coin);
+    if (i < 0) throw new BrokerError("hyperliquid", `No ${coin} perp market`);
+    const { szDecimals, maxLeverage } = meta.universe[i]!;
+    return { asset: i, coin, szDecimals, maxLeverage, spot: false };
+  }
+  // Hyperliquid wraps bridged coins as U<coin> (UBTC, UETH, USOL); quoted in USDC (token 0).
+  const base = spotMeta.tokens.find((t) => t.name === coin || t.name === `U${coin}`);
+  const pair = base && spotMeta.universe.find((u) => u.tokens[0] === base.index && u.tokens[1] === 0);
+  if (!base || !pair) throw new BrokerError("hyperliquid", `No ${coin} spot market`);
+  return { asset: 10000 + pair.index, coin: pair.name, szDecimals: base.szDecimals, maxLeverage: 1, spot: true };
+};
+
+export type HyperliquidOrderForm = {
+  side: "buy" | "sell";
+  type: "limit" | "market";
+  size: number;
+  /** Limit only. */
+  price?: number | undefined;
+  /** Market only: the mid the 5% slippage is applied to. */
+  mid?: number | undefined;
+  tif: HyperliquidTif;
+  reduceOnly: boolean;
+};
+
+const SLIPPAGE = 0.05;
+
+/** Hyperliquid prices: 5 significant figures, at most (6 perp | 8 spot) − szDecimals decimals. */
+export const maxPriceDecimals = (spot: boolean, szDecimals: number): number => (spot ? 8 : 6) - szDecimals;
+
+const roundPrice = (px: number, m: HyperliquidMarket) =>
+  Number(Number(px.toPrecision(5)).toFixed(maxPriceDecimals(m.spot, m.szDecimals)));
+
+export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): HyperliquidOrderInput => {
+  const isBuy = f.side === "buy";
+  const raw = f.type === "market" ? (f.mid ?? Number.NaN) * (isBuy ? 1 + SLIPPAGE : 1 - SLIPPAGE) : (f.price ?? Number.NaN);
+  if (!(raw > 0)) throw new BrokerError("hyperliquid", "Price must be positive");
+  // Round size down so the order never exceeds what was asked.
+  const lot = 10 ** m.szDecimals;
+  const size = Math.floor(f.size * lot + 1e-9) / lot;
+  if (!(size > 0)) throw new BrokerError("hyperliquid", `Size is below ${1 / lot}`);
+  return {
+    asset: m.asset,
+    isBuy,
+    price: roundPrice(raw, m),
+    size,
+    reduceOnly: !m.spot && f.reduceOnly,
+    tif: f.type === "market" ? "Ioc" : f.tif,
+  };
+};
+
+export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notional"> & {
+  /** Hyperliquid has no day or fok orders; "alo" is post-only. Defaults to gtc. */
+  timeInForce?: TimeInForce | "alo";
+  /** Defaults to "perp". */
+  marketType?: HyperliquidMarketType;
+  /** Perp only; ignored on spot. */
+  reduceOnly?: boolean;
+  /** Perp only: sets cross leverage on the coin before the order. */
+  leverage?: number;
+};
+
+export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder"> & {
+  placeOrder: (request: HyperliquidOrderRequest) => Promise<Order>;
+};
+
+export type HyperliquidTradingOptions = TradingModeOptions & {
+  credentials: {
+    /** Private key of an API Wallet approved by the main wallet, on the mode's network. */
+    apiWalletKey: string;
+    /** The main wallet; the read side's address. Not needed to sign. */
+    walletAddress?: string;
+  };
+  fetch?: typeof globalThis.fetch;
+};
+
+type ExchangeStatus = { resting: { oid: number } } | { filled: { oid: number; totalSz: string; avgPx: string } } | { error: string };
+type ExchangeReply =
+  | { status: "err"; response: string }
+  | { status: "ok"; response: { type: string; data?: { statuses: (ExchangeStatus | string)[] } } };
+
+const TIFS: Partial<Record<string, HyperliquidTif>> = { gtc: "Gtc", ioc: "Ioc", alo: "Alo" };
+
+// Hyperliquid rejects a nonce it has already seen, so two actions in one millisecond must differ.
+let lastNonce = 0;
+const nextNonce = () => (lastNonce = Math.max(Date.now(), lastNonce + 1));
+
+export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): HyperliquidTradingConnection => {
+  const key = options.credentials.apiWalletKey?.trim();
+  if (!key) throw new MissingCredentialsError("hyperliquid", "Hyperliquid trading needs an API Wallet key");
+  assertLiveAcknowledged("hyperliquid", options);
+  const mode = options.mode ?? "demo";
+  const host = hostFor("hyperliquid", "api", mode);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const fail = (message: string): never => {
+    throw new BrokerError("hyperliquid", message);
+  };
+
+  const post = async <T>(path: "info" | "exchange", body: object): Promise<T> => {
+    const response = await fetchImpl(`${host}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) rejectResponse("hyperliquid", mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", response);
+    return (await response.json()) as T;
+  };
+  const info = <T>(type: string) => post<T>("info", { type });
+  const markets = () => Promise.all([info<HyperliquidMeta>("meta"), info<HyperliquidSpotMeta>("spotMeta")]);
+
+  /** Signs and sends one action; returns its first status. */
+  const send = async (action: object) => {
+    const nonce = nextNonce();
+    const reply = await post<ExchangeReply>("exchange", {
+      action,
+      nonce,
+      signature: signL1Action(key, action, nonce, mode),
+      vaultAddress: null,
+    });
+    if (reply.status !== "ok") return fail(String(reply.response));
+    const status = reply.response.data?.statuses[0];
+    if (status && typeof status === "object" && "error" in status) return fail(status.error);
+    return status;
+  };
+
+  const unsupported = async (): Promise<never> =>
+    // shortcut: no order queries yet; KVN reads open orders itself. Add info orderStatus/openOrders when a caller needs them.
+    fail("Hyperliquid order queries are not supported yet");
+
+  return {
+    broker: "hyperliquid",
+    environment: mode === "live" ? "live" : "sandbox",
+    placeOrder: async (request) => {
+      const { timeInForce, ...rest } = request;
+      validateOrderRequest("hyperliquid", rest, { notional: false });
+      const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
+      const [meta, spotMeta] = await markets();
+      const market = resolveMarket(request.symbol, request.marketType ?? "perp", meta, spotMeta);
+      if (request.leverage !== undefined && !market.spot && request.leverage > market.maxLeverage) {
+        fail(`Max leverage for ${request.symbol} is ${market.maxLeverage}x`);
+      }
+      const mid = request.type === "market" ? Number((await info<Record<string, string>>("allMids"))[market.coin]) : undefined;
+      const input = toOrderInput(market, {
+        side: request.side,
+        type: request.type,
+        size: request.quantity!,
+        price: request.limitPrice,
+        mid,
+        tif,
+        reduceOnly: request.reduceOnly ?? false,
+      });
+      if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
+
+      const status = await send(orderAction(input));
+      if (!status || typeof status !== "object") return fail("Hyperliquid returned no order status");
+      const filled = "filled" in status ? status.filled : undefined;
+      const oid = filled ? filled.oid : "resting" in status ? status.resting.oid : fail("Hyperliquid returned no order id");
+      return {
+        id: `${market.coin}:${oid}`,
+        symbol: request.symbol,
+        side: request.side,
+        type: request.type,
+        status: filled ? "filled" : "open",
+        quantity: input.size,
+        ...(request.type === "limit" ? { limitPrice: input.price } : {}),
+        filledQuantity: filled ? Number(filled.totalSz) : 0,
+        ...(filled ? { filledAvgPrice: Number(filled.avgPx) } : {}),
+        submittedAt: new Date().toISOString(),
+      };
+    },
+    getOrder: unsupported,
+    listOrders: unsupported,
+    cancelOrder: async (orderId) => {
+      const separator = orderId.lastIndexOf(":");
+      const coin = orderId.slice(0, separator);
+      const oid = Number(orderId.slice(separator + 1));
+      if (separator <= 0 || !Number.isInteger(oid)) fail(`Hyperliquid order ids are "COIN:oid" composites (got "${orderId}")`);
+      const [meta, spotMeta] = await markets();
+      const perp = meta.universe.findIndex((u) => u.name === coin);
+      const spot = spotMeta.universe.find((u) => u.name === coin);
+      const asset = perp >= 0 ? perp : spot ? 10000 + spot.index : fail(`No Hyperliquid market ${coin}`);
+      await send(cancelAction(asset, oid));
+    },
+  };
+};

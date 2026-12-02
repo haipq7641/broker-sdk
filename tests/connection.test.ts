@@ -78,6 +78,6 @@ describe("listBrokers()", () => {
       expect(Array.isArray(broker.credentials)).toBe(true);
     }
     const hyperliquid = brokers.find((broker) => broker.id === "hyperliquid");
-    expect(hyperliquid?.credentials).toEqual([{ key: "walletAddress", label: "Wallet address (0x…)", secret: false }]);
+    expect(hyperliquid?.credentials[0]).toEqual({ key: "walletAddress", label: "Wallet address (0x…)", secret: false });
   });
 });

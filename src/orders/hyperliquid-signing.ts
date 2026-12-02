@@ -1,0 +1,106 @@
+import { encode } from "@msgpack/msgpack";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+
+import type { Mode } from "../modes.js";
+
+/*
+  KVN fork: Hyperliquid L1 action wire format and signing, ported from the
+  official Python SDK (hyperliquid/utils/signing.py) via KVN's
+  src/lib/hyperliquid.ts. The phantom agent's source is "a" on mainnet (live)
+  and "b" on testnet (demo); the EIP-712 chainId is 1337 for both.
+*/
+
+export type HyperliquidTif = "Gtc" | "Ioc" | "Alo";
+
+export type HyperliquidOrderInput = {
+  asset: number;
+  isBuy: boolean;
+  price: number;
+  size: number;
+  reduceOnly: boolean;
+  tif: HyperliquidTif;
+};
+
+/** Same as the SDK's float_to_wire: at most 8 decimals, no trailing zeros. */
+export const floatToWire = (x: number): string => {
+  const fixed = x.toFixed(8);
+  if (Math.abs(Number(fixed) - x) >= 1e-12) throw new Error(`${x} has more than 8 decimals`);
+  const s = fixed.replace(/\.?0+$/, "");
+  return s === "-0" ? "0" : s;
+};
+
+export const orderAction = (o: HyperliquidOrderInput) => ({
+  type: "order",
+  orders: [
+    {
+      a: o.asset,
+      b: o.isBuy,
+      p: floatToWire(o.price),
+      s: floatToWire(o.size),
+      r: o.reduceOnly,
+      t: { limit: { tif: o.tif } },
+    },
+  ],
+  grouping: "na",
+});
+
+export const cancelAction = (asset: number, oid: number) => ({ type: "cancel", cancels: [{ a: asset, o: oid }] });
+
+export const updateLeverageAction = (asset: number, leverage: number) => ({
+  type: "updateLeverage",
+  asset,
+  isCross: true,
+  leverage,
+});
+
+/** keccak(msgpack(action) ‖ nonce u64 BE ‖ 0x00 no vault). */
+export const actionHash = (action: object, nonce: number): Uint8Array => {
+  const packed = encode(action);
+  const data = new Uint8Array(packed.length + 9);
+  data.set(packed);
+  new DataView(data.buffer).setBigUint64(packed.length, BigInt(nonce));
+  return keccak_256(data);
+};
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const word = (n: number) => {
+  const w = new Uint8Array(32);
+  new DataView(w.buffer).setBigUint64(24, BigInt(n));
+  return w;
+};
+const concat = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let i = 0;
+  for (const p of parts) {
+    out.set(p, i);
+    i += p.length;
+  }
+  return out;
+};
+
+// EIP-712 domain {name: "Exchange", version: "1", chainId: 1337, verifyingContract: 0x0}.
+const DOMAIN_SEPARATOR = keccak_256(
+  concat(
+    keccak_256(utf8("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")),
+    keccak_256(utf8("Exchange")),
+    keccak_256(utf8("1")),
+    word(1337),
+    new Uint8Array(32),
+  ),
+);
+const AGENT_TYPEHASH = keccak_256(utf8("Agent(string source,bytes32 connectionId)"));
+
+/** Signs an L1 action with an API Wallet key: source "a" for live (mainnet), "b" for demo (testnet). */
+export const signL1Action = (privateKey: string, action: object, nonce: number, mode: Mode) => {
+  const source = mode === "live" ? "a" : "b";
+  const agent = keccak_256(concat(AGENT_TYPEHASH, keccak_256(utf8(source)), actionHash(action, nonce)));
+  const digest = keccak_256(concat(new Uint8Array([0x19, 0x01]), DOMAIN_SEPARATOR, agent));
+  const sig = secp256k1.sign(digest, hexToBytes(privateKey.replace(/^0x/, "")), { prehash: false, format: "recovered" });
+  return {
+    r: `0x${bytesToHex(sig.subarray(1, 33))}`,
+    s: `0x${bytesToHex(sig.subarray(33, 65))}`,
+    v: 27 + sig[0]!,
+  };
+};

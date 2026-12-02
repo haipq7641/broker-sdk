@@ -6,7 +6,8 @@
     underscores, credential key camelCase as UPPER_SNAKE —
     BROKERS_ALPACA_API_KEY, BROKERS_OKX_PASSPHRASE,
     BROKERS_HYPERLIQUID_WALLET_ADDRESS, BROKERS_CRYPTO_COM_API_SECRET, ...
-    A broker is connected when every one of its credential fields is set.
+    A broker is connected when every one of its required credential fields
+    is set (fields labelled "(optional" may be absent).
 
   - An optional JSON config file (--config) for settings plus explicit
     connection entries.
@@ -23,6 +24,7 @@ import {
   type BrokerCredentials,
   type BrokerId,
 } from "../index.js";
+import { isOptionalField } from "../connect/core.js";
 
 export const DEFAULT_INTERVAL_SECONDS = 300;
 export const MIN_INTERVAL_SECONDS = 30;
@@ -63,6 +65,7 @@ export const connectionsFromEnv = (env: NodeJS.ProcessEnv): ConnectionSpec[] => 
     for (const field of broker.credentials) {
       const value = env[envVarName(broker.id, field.key)]?.trim();
       if (!value) {
+        if (isOptionalField(field)) continue;
         complete = false;
         break;
       }

@@ -37,8 +37,8 @@ export const robinhoodCanonicalMessage = (
   body: string,
 ): string => `${apiKey}${timestamp}${path}${method.toUpperCase()}${body}`;
 
-/** PKCS8 DER header for a raw 32-byte Ed25519 seed (RFC 8410). */
-const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+/** PKCS8 DER header for a raw 32-byte Ed25519 seed (RFC 8410). Hex, decoded on use: KVN fork, so loading this module needs no Buffer (browsers load it via BrokerConnect). */
+const ED25519_PKCS8_PREFIX = "302e020100300506032b657004220420";
 
 /**
  * Accepts the base64 private key in either form the portal/libsodium hand
@@ -54,7 +54,7 @@ const toPrivateKey = (privateKeyBase64: string) => {
     );
   }
   return createPrivateKey({
-    key: Buffer.concat([ED25519_PKCS8_PREFIX, decoded.subarray(0, 32)]),
+    key: Buffer.concat([Buffer.from(ED25519_PKCS8_PREFIX, "hex"), decoded.subarray(0, 32)]),
     format: "der",
     type: "pkcs8",
   });

@@ -100,6 +100,9 @@ export type BinanceTradingOptions = TradingModeOptions & {
     /** Keys for the mode's host: Spot Testnet keys in demo (testnet.binance.vision), production keys in live. */
     apiKey: string;
     apiSecret: string;
+    /** KVN fork: futures-testnet keys, used instead of the main pair only for demo futures. */
+    futuresApiKey?: string;
+    futuresApiSecret?: string;
   };
   /** "spot" (default) or "futures" (USDⓈ-M perpetuals, see ./binance-futures.ts). Testnet keys differ per market. */
   market?: "spot" | "futures";
@@ -137,7 +140,13 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
     throw new MissingCredentialsError("binance", "Binance trading connection is missing its API key or secret");
   }
   assertLiveAcknowledged("binance", options);
-  if (options.market === "futures") return connectBinanceFuturesTrading({ ...options, apiKey, apiSecret });
+  if (options.market === "futures") {
+    const { futuresApiKey, futuresApiSecret } = options.credentials;
+    const demoPair = options.mode !== "live" && futuresApiKey?.trim() && futuresApiSecret?.trim();
+    return connectBinanceFuturesTrading(
+      demoPair ? { ...options, apiKey: futuresApiKey!.trim(), apiSecret: futuresApiSecret!.trim() } : { ...options, apiKey, apiSecret },
+    );
+  }
   const host = hostFor("binance", "spot", options.mode);
 
   const call = binanceSignedCall({ apiKey, apiSecret, host, mode: options.mode, fetch: options.fetch });

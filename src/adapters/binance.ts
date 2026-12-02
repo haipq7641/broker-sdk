@@ -442,7 +442,11 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
     throw new BrokerRequestError("binance", `Binance ticker endpoint failed (${pricesResponse.status})`, pricesResponse.status);
   }
 
-  const futures = await fetchFutures(ctx, apiKey, apiSecret);
+  // KVN fork: the futures testnet issues its own keys, so Demo reads futures with the optional futures pair.
+  const demoFutures = ctx.mode !== "live" && credentials.futuresApiKey && credentials.futuresApiSecret;
+  const futures = demoFutures
+    ? await fetchFutures(ctx, credentials.futuresApiKey!, credentials.futuresApiSecret!)
+    : await fetchFutures(ctx, apiKey, apiSecret);
   return { raw: { account, usdtPrices, ...(futures ? { futures } : {}) } };
 };
 
@@ -452,6 +456,9 @@ export const binance: BrokerAdapter<BinanceRaw> = {
   credentials: [
     { key: "apiKey", label: "API key", secret: false },
     { key: "apiSecret", label: "API secret", secret: true },
+    // KVN fork: Binance's futures testnet keys differ from its spot testnet keys.
+    { key: "futuresApiKey", label: "Futures testnet API key (optional, Demo futures only)", secret: false },
+    { key: "futuresApiSecret", label: "Futures testnet API secret (optional, Demo futures only)", secret: true },
   ],
   readOnlySetup:
     'Create an API key in Binance with only "Enable Reading" checked — no trading or withdrawal scopes. It reads spot balances, plus USDⓈ-M futures balances, positions and the last three months of fills when the key can read futures.',

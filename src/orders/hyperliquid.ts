@@ -56,9 +56,12 @@ export const resolveMarket = (
     const { szDecimals, maxLeverage } = meta.universe[i]!;
     return { asset: i, coin, szDecimals, maxLeverage, spot: false };
   }
-  // Hyperliquid wraps bridged coins as U<coin> (UBTC, UETH, USOL); quoted in USDC (token 0).
-  const base = spotMeta.tokens.find((t) => t.name === coin || t.name === `U${coin}`);
-  const pair = base && spotMeta.universe.find((u) => u.tokens[0] === base.index && u.tokens[1] === 0);
+  // KVN fork: "BASE/QUOTE" names both tokens exactly. A bare coin is quoted in USDC (token 0), and
+  // Hyperliquid wraps bridged coins as U<coin> (UBTC, UETH, USOL).
+  const [baseName, quoteName] = coin.split("/");
+  const base = spotMeta.tokens.find((t) => t.name === baseName || (!quoteName && t.name === `U${coin}`));
+  const quote = quoteName ? spotMeta.tokens.find((t) => t.name === quoteName)?.index : 0;
+  const pair = base && quote !== undefined && spotMeta.universe.find((u) => u.tokens[0] === base.index && u.tokens[1] === quote);
   if (!base || !pair) throw new BrokerError("hyperliquid", `No ${coin} spot market`);
   return { asset: 10000 + pair.index, coin: pair.name, szDecimals: base.szDecimals, maxLeverage: 1, spot: true };
 };
@@ -157,7 +160,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     if (!response.ok) rejectResponse("hyperliquid", mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", response);
     return (await response.json()) as T;
   };
-  const info = <T>(type: string) => post<T>("info", { type });
+  const info = <T>(type: string, extra: object = {}) => post<T>("info", { type, ...extra });
   const markets = () => Promise.all([info<HyperliquidMeta>("meta"), info<HyperliquidSpotMeta>("spotMeta")]);
 
   /** Signs and sends one action; returns its first status. */
@@ -176,8 +179,31 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
   };
 
   const unsupported = async (): Promise<never> =>
-    // shortcut: no order queries yet; KVN reads open orders itself. Add info orderStatus/openOrders when a caller needs them.
+    // shortcut: no single-order query yet; add info orderStatus when a caller needs getOrder.
     fail("Hyperliquid order queries are not supported yet");
+
+  type OpenOrder = { coin: string; side: "B" | "A"; limitPx: string; sz: string; origSz?: string; oid: number; timestamp?: number };
+  const listOrders: HyperliquidTradingConnection["listOrders"] = async (listOptions) => {
+    if ((listOptions?.status ?? "open") !== "open") fail("Hyperliquid lists only open orders");
+    const user = options.credentials.walletAddress?.trim();
+    if (!user) fail("Listing Hyperliquid orders needs the main wallet's walletAddress");
+    const rows = await info<OpenOrder[]>("openOrders", { user });
+    return rows.slice(0, listOptions?.limit ?? 100).map((o): Order => {
+      const quantity = Number(o.origSz ?? o.sz);
+      const filledQuantity = Math.round((quantity - Number(o.sz)) * 1e8) / 1e8;
+      return {
+        id: `${o.coin}:${o.oid}`,
+        symbol: o.coin,
+        side: o.side === "B" ? "buy" : "sell",
+        type: "limit",
+        status: filledQuantity > 0 ? "partially_filled" : "open",
+        quantity,
+        limitPrice: Number(o.limitPx),
+        filledQuantity,
+        ...(o.timestamp ? { submittedAt: new Date(o.timestamp).toISOString() } : {}),
+      };
+    });
+  };
 
   return {
     broker: "hyperliquid",
@@ -221,7 +247,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       };
     },
     getOrder: unsupported,
-    listOrders: unsupported,
+    listOrders,
     cancelOrder: async (orderId) => {
       const separator = orderId.lastIndexOf(":");
       const coin = orderId.slice(0, separator);

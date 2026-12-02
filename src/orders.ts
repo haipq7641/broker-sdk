@@ -32,6 +32,8 @@ export type {
 export { LiveTradingBlockedError, validateOrderRequest } from "./orders/types.js";
 export { LIVE_TRADING_ACKNOWLEDGEMENT, normalizeAlpacaOrder } from "./orders/alpaca.js";
 export { normalizeTradierOrder } from "./orders/tradier.js";
+export { canWithdraw } from "./orders/binance.js";
+export type { BinanceFuturesOrderRequest } from "./orders/binance-futures.js";
 export type { Mode } from "./modes.js";
 export { assertLiveAcknowledged, type TradingModeOptions } from "./orders/mode.js";
 
@@ -48,6 +50,8 @@ export type TradingConnectOptions =
  *   sentence.
  * - `binance`: `mode` "demo" (default) is pinned to the Spot Testnet;
  *   "live" reaches api.binance.com and requires `acknowledgeLiveTrading`.
+ *   `market: "futures"` trades USDⓈ-M perps instead (futures testnet in demo,
+ *   fapi.binance.com in live) and takes `BinanceFuturesOrderRequest`.
  * - `tradier`: sandbox only — the connection is pinned to the sandbox host,
  *   so live orders are impossible by construction.
  */

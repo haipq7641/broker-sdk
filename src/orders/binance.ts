@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { asFiniteNumber, rejectResponse } from "../adapters/http.js";
 import { BrokerError, MissingCredentialsError } from "../errors.js";
 import { hostFor } from "../modes.js";
+import { connectBinanceFuturesTrading } from "./binance-futures.js";
 import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
 import { validateOrderRequest, type Order, type OrderStatus, type TradingConnection } from "./types.js";
 
@@ -81,7 +82,7 @@ export const normalizeBinanceOrder = (raw: BinanceOrderRow): Order => {
 };
 
 /** Split the composite "SYMBOL:orderId" back into Binance's addressing pair. */
-const splitOrderId = (compositeId: string): { symbol: string; idPart: string } => {
+export const splitOrderId = (compositeId: string): { symbol: string; idPart: string } => {
   const separator = compositeId.indexOf(":");
   const symbol = separator > 0 ? compositeId.slice(0, separator) : "";
   const idPart = separator > 0 ? compositeId.slice(separator + 1) : "";
@@ -91,7 +92,7 @@ const splitOrderId = (compositeId: string): { symbol: string; idPart: string } =
   return { symbol, idPart };
 };
 
-const idParam = (idPart: string): Record<string, string> =>
+export const idParam = (idPart: string): Record<string, string> =>
   /^\d+$/.test(idPart) ? { orderId: idPart } : { origClientOrderId: idPart };
 
 export type BinanceTradingOptions = TradingModeOptions & {
@@ -100,7 +101,33 @@ export type BinanceTradingOptions = TradingModeOptions & {
     apiKey: string;
     apiSecret: string;
   };
+  /** "spot" (default) or "futures" (USDⓈ-M perpetuals, see ./binance-futures.ts). Testnet keys differ per market. */
+  market?: "spot" | "futures";
   fetch?: typeof globalThis.fetch;
+};
+
+/**
+ * A signed Binance REST caller: hex HMAC-SHA256 over the full query string
+ * (timestamp included), appended as the trailing signature param.
+ */
+export const binanceSignedCall = (config: {
+  apiKey: string;
+  apiSecret: string;
+  host: string;
+  mode?: TradingModeOptions["mode"] | undefined;
+  fetch?: typeof globalThis.fetch | undefined;
+}) => {
+  const fetchImpl = config.fetch ?? globalThis.fetch;
+  return async <T>(method: "GET" | "POST" | "DELETE", path: string, params: Record<string, string>): Promise<T> => {
+    const query = new URLSearchParams({ ...params, recvWindow: "10000", timestamp: String(Date.now()) }).toString();
+    const signature = createHmac("sha256", config.apiSecret).update(query).digest("hex");
+    const response = await fetchImpl(`${config.host}${path}?${query}&signature=${signature}`, {
+      method,
+      headers: { "X-MBX-APIKEY": config.apiKey },
+    });
+    if (!response.ok) rejectResponse("binance", config.mode === "live" ? "Binance" : "Binance testnet", response);
+    return (await response.json()) as T;
+  };
 };
 
 export const connectBinanceTrading = (options: BinanceTradingOptions): TradingConnection => {
@@ -110,21 +137,10 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
     throw new MissingCredentialsError("binance", "Binance trading connection is missing its API key or secret");
   }
   assertLiveAcknowledged("binance", options);
+  if (options.market === "futures") return connectBinanceFuturesTrading({ ...options, apiKey, apiSecret });
   const host = hostFor("binance", "spot", options.mode);
-  const fetchImpl = options.fetch ?? globalThis.fetch;
 
-  // Every call is signed: hex HMAC-SHA256 over the full query string
-  // (timestamp included) appended as the trailing signature param.
-  const call = async <T>(method: "GET" | "POST" | "DELETE", path: string, params: Record<string, string>): Promise<T> => {
-    const query = new URLSearchParams({ ...params, recvWindow: "10000", timestamp: String(Date.now()) }).toString();
-    const signature = createHmac("sha256", apiSecret).update(query).digest("hex");
-    const response = await fetchImpl(`${host}${path}?${query}&signature=${signature}`, {
-      method,
-      headers: { "X-MBX-APIKEY": apiKey },
-    });
-    if (!response.ok) rejectResponse("binance", options.mode === "live" ? "Binance" : "Binance testnet", response);
-    return (await response.json()) as T;
-  };
+  const call = binanceSignedCall({ apiKey, apiSecret, host, mode: options.mode, fetch: options.fetch });
 
   return {
     broker: "binance",
@@ -168,4 +184,25 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
       await call<unknown>("DELETE", "/api/v3/order", { symbol, ...idParam(idPart) });
     },
   };
+};
+
+/**
+ * KVN fork: whether a production Binance key may withdraw funds
+ * (/sapi/v1/account/apiRestrictions), so callers can refuse such keys. Live
+ * only: the testnets have no withdrawals and no /sapi. A response without the
+ * flag counts as withdraw-enabled, so a refusal check fails closed.
+ */
+export const canWithdraw = async (
+  credentials: BinanceTradingOptions["credentials"],
+  options: { fetch?: typeof globalThis.fetch } = {},
+): Promise<boolean> => {
+  const call = binanceSignedCall({
+    apiKey: credentials.apiKey.trim(),
+    apiSecret: credentials.apiSecret.trim(),
+    host: hostFor("binance", "spot", "live"),
+    mode: "live",
+    fetch: options.fetch,
+  });
+  const restrictions = await call<{ enableWithdrawals?: boolean }>("GET", "/sapi/v1/account/apiRestrictions", {});
+  return restrictions.enableWithdrawals !== false;
 };

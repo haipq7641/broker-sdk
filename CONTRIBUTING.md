@@ -28,7 +28,7 @@ Thanks for helping every developer drop their per-connection bill.
 
    Use realistic payload shapes (copy the structure of real API responses, redact real values) and include at least one malformed row that must be skipped. The conformance test (`tests/conformance.test.ts`) refuses to pass while any registered adapter lacks a vector.
 4. Add unit tests for any pure helpers (signing canonicalization, symbol normalization).
-5. `pnpm check` must pass: typecheck + all tests.
+5. `bun run check` must pass: typecheck + all tests.
 6. Update the broker table in the README.
 
 ## Reporting a broken adapter

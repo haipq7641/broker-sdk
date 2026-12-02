@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 
 import { asFiniteNumber, rejectResponse } from "../adapters/http.js";
-import { BrokerError, MissingCredentialsError } from "../errors.js";
+import { BrokerAuthError, BrokerError, BrokerRequestError, MissingCredentialsError } from "../errors.js";
 import { hostFor } from "../modes.js";
 import { connectBinanceFuturesTrading } from "./binance-futures.js";
 import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
@@ -128,7 +128,16 @@ export const binanceSignedCall = (config: {
       method,
       headers: { "X-MBX-APIKEY": config.apiKey },
     });
-    if (!response.ok) rejectResponse("binance", config.mode === "live" ? "Binance" : "Binance testnet", response);
+    if (!response.ok) {
+      const name = config.mode === "live" ? "Binance" : "Binance testnet";
+      // KVN fork: keep Binance's own reason (margin, lot size, …) so the trader can act on it.
+      const msg = await response.clone().json().then((b: { msg?: unknown }) => b?.msg, () => undefined);
+      if (typeof msg !== "string") rejectResponse("binance", name, response);
+      const text = `${name} rejected the ${response.status === 401 || response.status === 403 ? "credentials" : "request"} (${response.status}): ${msg}`;
+      throw response.status === 401 || response.status === 403
+        ? new BrokerAuthError("binance", text)
+        : new BrokerRequestError("binance", text, response.status);
+    }
     return (await response.json()) as T;
   };
 };

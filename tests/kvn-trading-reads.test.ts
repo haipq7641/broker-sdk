@@ -119,3 +119,14 @@ describe("Hyperliquid spot pairs by token names", () => {
     expect(() => resolveMarket("UETH/USDT", "spot", meta, spotMeta)).toThrow("No UETH/USDT spot market");
   });
 });
+
+describe("Binance order errors", () => {
+  it("carry Binance's own message", async () => {
+    const fetch = (() =>
+      Promise.resolve(new Response(JSON.stringify({ code: -2019, msg: "Margin is insufficient." }), { status: 400 }))) as unknown as typeof globalThis.fetch;
+    const trading = connectTrading({ broker: "binance", market: "futures", credentials: { apiKey: "k", apiSecret: "s" }, fetch });
+    await expect(trading.placeOrder({ symbol: "BTCUSDT", side: "buy", type: "market", quantity: 1 })).rejects.toThrow(
+      "Binance testnet rejected the request (400): Margin is insufficient.",
+    );
+  });
+});

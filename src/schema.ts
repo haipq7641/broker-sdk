@@ -57,6 +57,11 @@ export type Trade = {
    * when the broker keeps them apart (Binance hedge mode). Fills without it net.
    */
   positionSide?: "long" | "short";
+  /**
+   * KVN fork: the order this fill belongs to, in the trading connection's
+   * Order.id form ("COIN:oid", "SYMBOL:orderId"), only when the broker reports it.
+   */
+  orderId?: string;
 };
 
 /** One account at a broker, fully normalized. */

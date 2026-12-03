@@ -60,7 +60,12 @@ export type TradingConnection = {
   readonly environment: TradingEnvironment;
   placeOrder: (request: OrderRequest) => Promise<Order>;
   getOrder: (orderId: string) => Promise<Order>;
-  listOrders: (options?: { status?: "open" | "closed" | "all"; limit?: number }) => Promise<Order[]>;
+  listOrders: (options?: {
+    status?: "open" | "closed" | "all";
+    limit?: number;
+    /** KVN fork: Binance keeps closed orders per symbol, so its "closed" and "all" need one. */
+    symbol?: string;
+  }) => Promise<Order[]>;
   cancelOrder: (orderId: string) => Promise<void>;
 };
 

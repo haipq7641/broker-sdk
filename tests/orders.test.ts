@@ -349,7 +349,7 @@ describe("placing Binance Spot Testnet orders", () => {
     await expect(
       trading.placeOrder({ symbol: "BTCUSDT", side: "buy", type: "limit", quantity: 1, limitPrice: 100, timeInForce: "day" }),
     ).rejects.toThrow(/time-in-force/);
-    await expect(trading.listOrders({ status: "closed" })).rejects.toThrow(/open orders/);
+    await expect(trading.listOrders({ status: "closed" })).rejects.toThrow(/need a symbol/);
     await expect(trading.getOrder("12345")).rejects.toThrow(/composite/);
     await expect(trading.cancelOrder("no-symbol-part")).rejects.toThrow(/composite/);
     expect(calls).toHaveLength(0);

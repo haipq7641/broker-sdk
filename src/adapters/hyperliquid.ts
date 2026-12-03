@@ -28,6 +28,7 @@ type HlFill = {
   side?: string;
   time?: number;
   fee?: string;
+  oid?: number;
 };
 
 export type HyperliquidRaw = {
@@ -54,6 +55,8 @@ export const parseHyperliquidFills = (fills: HlFill[]): Trade[] => {
       price,
       ...(fee > 0 ? { fee } : {}),
       ...(fill.time ? { executedAt: new Date(fill.time).toISOString() } : {}),
+      // KVN fork: the same "COIN:oid" composite as the trading connection's Order.id.
+      ...(fill.oid !== undefined ? { orderId: `${fill.coin}:${fill.oid}` } : {}),
     });
   }
   return trades;

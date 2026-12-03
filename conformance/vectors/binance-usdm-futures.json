@@ -269,6 +269,7 @@
           "price": 60000,
           "fee": 0.24,
           "executedAt": "2026-09-21T14:13:20.000Z",
+          "orderId": "BTCUSDT:9001",
           "assetClass": "futures"
         },
         {
@@ -278,6 +279,7 @@
           "price": 3000,
           "fee": 0.30025,
           "executedAt": "2026-09-21T15:13:20.000Z",
+          "orderId": "ETHUSDT:9101",
           "assetClass": "futures",
           "positionSide": "short",
           "positionEffect": "open"
@@ -289,6 +291,7 @@
           "price": 3010,
           "fee": 0.1204,
           "executedAt": "2026-09-21T15:15:00.000Z",
+          "orderId": "ETHUSDT:9102",
           "assetClass": "futures",
           "positionSide": "long",
           "positionEffect": "open"
@@ -299,6 +302,7 @@
           "quantity": 0.2,
           "price": 3020,
           "executedAt": "2026-09-21T15:16:40.000Z",
+          "orderId": "ETHUSDT:9103",
           "assetClass": "futures",
           "positionSide": "long",
           "positionEffect": "close"
@@ -309,6 +313,7 @@
           "quantity": 0.004,
           "price": 60500,
           "executedAt": "2026-09-21T16:15:00.000Z",
+          "orderId": "BTCUSDT:9002",
           "assetClass": "futures"
         },
         {
@@ -317,6 +322,7 @@
           "quantity": 0.006,
           "price": 60600,
           "executedAt": "2026-09-21T17:00:00.000Z",
+          "orderId": "BTCUSDT:9003",
           "assetClass": "futures"
         }
       ]

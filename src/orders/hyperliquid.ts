@@ -9,6 +9,12 @@ import {
   type HyperliquidOrderInput,
   type HyperliquidTif,
 } from "./hyperliquid-signing.js";
+import {
+  closedHyperliquidOrders,
+  toHyperliquidOrder,
+  type HyperliquidHistoricalOrder,
+  type HyperliquidOrderRow,
+} from "./hyperliquid-history.js";
 import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
 import { validateOrderRequest, type Order, type OrderRequest, type TimeInForce, type TradingConnection } from "./types.js";
 
@@ -182,27 +188,16 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     // shortcut: no single-order query yet; add info orderStatus when a caller needs getOrder.
     fail("Hyperliquid order queries are not supported yet");
 
-  type OpenOrder = { coin: string; side: "B" | "A"; limitPx: string; sz: string; origSz?: string; oid: number; timestamp?: number };
+  // KVN fork: "closed" and "all" read historicalOrders (see ./hyperliquid-history.ts).
   const listOrders: HyperliquidTradingConnection["listOrders"] = async (listOptions) => {
-    if ((listOptions?.status ?? "open") !== "open") fail("Hyperliquid lists only open orders");
+    const status = listOptions?.status ?? "open";
     const user = options.credentials.walletAddress?.trim();
     if (!user) fail("Listing Hyperliquid orders needs the main wallet's walletAddress");
-    const rows = await info<OpenOrder[]>("openOrders", { user });
-    return rows.slice(0, listOptions?.limit ?? 100).map((o): Order => {
-      const quantity = Number(o.origSz ?? o.sz);
-      const filledQuantity = Math.round((quantity - Number(o.sz)) * 1e8) / 1e8;
-      return {
-        id: `${o.coin}:${o.oid}`,
-        symbol: o.coin,
-        side: o.side === "B" ? "buy" : "sell",
-        type: "limit",
-        status: filledQuantity > 0 ? "partially_filled" : "open",
-        quantity,
-        limitPrice: Number(o.limitPx),
-        filledQuantity,
-        ...(o.timestamp ? { submittedAt: new Date(o.timestamp).toISOString() } : {}),
-      };
-    });
+    const [open, history] = await Promise.all([
+      status === "closed" ? [] : info<HyperliquidOrderRow[]>("openOrders", { user }),
+      status === "open" ? [] : info<HyperliquidHistoricalOrder[]>("historicalOrders", { user }),
+    ]);
+    return [...open.map((o) => toHyperliquidOrder(o)), ...closedHyperliquidOrders(history)].slice(0, listOptions?.limit ?? 100);
   };
 
   return {

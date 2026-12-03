@@ -43,11 +43,10 @@ describe("Hyperliquid open orders", () => {
     ]);
   });
 
-  it("needs the main wallet address and lists only open orders", async () => {
+  it("needs the main wallet address", async () => {
     const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubInfo([], {}) });
     await expect(trading.listOrders()).rejects.toThrow("walletAddress");
-    const withAddress = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS }, fetch: stubInfo([], {}) });
-    await expect(withAddress.listOrders({ status: "closed" })).rejects.toThrow("only open orders");
+    await expect(trading.listOrders({ status: "closed" })).rejects.toThrow("walletAddress");
   });
 });
 

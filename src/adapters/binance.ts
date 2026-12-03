@@ -44,6 +44,7 @@ type BinanceFuturesPosition = {
 
 type BinanceFuturesTrade = {
   id?: number;
+  orderId?: number;
   symbol?: string;
   side?: string;
   /** `BOTH` in one-way mode; `LONG` or `SHORT` in hedge mode. */
@@ -125,6 +126,8 @@ export const parseBinanceFuturesTrades = (
         ...(fee !== undefined ? { fee } : {}),
         executedAt: new Date(row.time).toISOString(),
         assetClass: "futures",
+        // KVN fork: the same "SYMBOL:orderId" composite as the trading connection's Order.id.
+        ...(row.orderId !== undefined ? { orderId: `${row.symbol}:${row.orderId}` } : {}),
         // In hedge mode each side is its own position: a buy opens the long and closes the short.
         ...(positionSide
           ? { positionSide, positionEffect: (side === "buy") === (positionSide === "long") ? "open" : "close" }

@@ -4,6 +4,7 @@ import { asFiniteNumber, rejectResponse } from "../adapters/http.js";
 import { BrokerAuthError, BrokerError, BrokerRequestError, MissingCredentialsError } from "../errors.js";
 import { hostFor } from "../modes.js";
 import { connectBinanceFuturesTrading } from "./binance-futures.js";
+import { listBinanceOrders } from "./binance-history.js";
 import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
 import { validateOrderRequest, type Order, type OrderStatus, type TradingConnection } from "./types.js";
 
@@ -186,17 +187,7 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
       const { symbol, idPart } = splitOrderId(orderId);
       return normalizeBinanceOrder(await call<BinanceOrderRow>("GET", "/api/v3/order", { symbol, ...idParam(idPart) }));
     },
-    listOrders: async (listOptions) => {
-      const status = listOptions?.status ?? "open";
-      if (status !== "open") {
-        throw new BrokerError(
-          "binance",
-          "Binance lists only open orders across all symbols — closed history needs a per-symbol allOrders query this connection does not expose",
-        );
-      }
-      const raw = await call<BinanceOrderRow[]>("GET", "/api/v3/openOrders", {});
-      return (Array.isArray(raw) ? raw : []).map(normalizeBinanceOrder).slice(0, listOptions?.limit ?? 100);
-    },
+    listOrders: (listOptions) => listBinanceOrders(call, "/api/v3", normalizeBinanceOrder, listOptions),
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/api/v3/order", { symbol, ...idParam(idPart) });

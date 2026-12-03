@@ -1,4 +1,5 @@
 import { BrokerError } from "../errors.js";
+import { listBinanceOrders } from "./binance-history.js";
 import { hostFor } from "../modes.js";
 import { binanceSignedCall, idParam, normalizeBinanceOrder, splitOrderId, type BinanceTradingOptions } from "./binance.js";
 import { validateOrderRequest, type Order, type OrderRequest, type TradingConnection } from "./types.js";
@@ -68,13 +69,7 @@ export const connectBinanceFuturesTrading = (
       const { symbol, idPart } = splitOrderId(orderId);
       return normalize(await call<FuturesOrderRow>("GET", "/fapi/v1/order", { symbol, ...idParam(idPart) }));
     },
-    listOrders: async (listOptions) => {
-      if ((listOptions?.status ?? "open") !== "open") {
-        throw new BrokerError("binance", "Binance futures lists only open orders across all symbols");
-      }
-      const raw = await call<FuturesOrderRow[]>("GET", "/fapi/v1/openOrders", {});
-      return (Array.isArray(raw) ? raw : []).map(normalize).slice(0, listOptions?.limit ?? 100);
-    },
+    listOrders: (listOptions) => listBinanceOrders(call, "/fapi/v1", normalize, listOptions),
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/fapi/v1/order", { symbol, ...idParam(idPart) });

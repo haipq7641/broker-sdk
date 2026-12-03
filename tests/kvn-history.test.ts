@@ -84,6 +84,22 @@ describe("Hyperliquid closed orders", () => {
     });
   });
 
+  it("read market for Hyperliquid market orders and IOC orders, without their slippage limit as a price", async () => {
+    const row = (oid: number, orderType: string, tif: string) => ({
+      order: { ...order(oid, "0.0"), orderType, tif }, status: "filled", statusTimestamp: 1756339200000,
+    });
+    const orders = await connectTrading({
+      broker: "hyperliquid",
+      credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS },
+      fetch: stubInfo({ historicalOrders: [row(6, "Market", "FrontendMarket"), row(7, "Limit", "Ioc"), row(8, "Limit", "Gtc")] }),
+    }).listOrders({ status: "closed" });
+    expect(orders.map((o) => [o.id, o.type, o.limitPrice])).toEqual([
+      ["BTC:6", "market", undefined],
+      ["BTC:7", "market", undefined],
+      ["BTC:8", "limit", 90000],
+    ]);
+  });
+
   it("all lists the open orders, then the closed ones", async () => {
     const orders = await trading().listOrders({ status: "all" });
     expect(orders.map((o) => [o.id, o.status])).toEqual([

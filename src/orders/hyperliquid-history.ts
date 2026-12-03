@@ -14,6 +14,8 @@ export type HyperliquidOrderRow = {
   origSz?: string;
   oid: number;
   timestamp?: number;
+  orderType?: string; // historicalOrders only: "Limit", "Market", "Stop Market", …
+  tif?: string | null; // historicalOrders only: "Gtc", "Ioc", "Alo", "FrontendMarket"
 };
 
 export type HyperliquidHistoricalOrder = { order: HyperliquidOrderRow; status: string };
@@ -21,14 +23,16 @@ export type HyperliquidHistoricalOrder = { order: HyperliquidOrderRow; status: s
 export const toHyperliquidOrder = (o: HyperliquidOrderRow, status?: OrderStatus): Order => {
   const quantity = Number(o.origSz ?? o.sz);
   const filledQuantity = Math.round((quantity - Number(o.sz)) * 1e8) / 1e8;
+  // The SDK sends market orders as IOC limits; their limitPx is only the slippage bound.
+  const market = /market/i.test(o.orderType ?? "") || o.tif === "Ioc" || o.tif === "FrontendMarket";
   return {
     id: `${o.coin}:${o.oid}`,
     symbol: o.coin,
     side: o.side === "B" ? "buy" : "sell",
-    type: "limit",
+    type: market ? "market" : "limit",
     status: status ?? (filledQuantity > 0 ? "partially_filled" : "open"),
     quantity,
-    limitPrice: Number(o.limitPx),
+    ...(market ? {} : { limitPrice: Number(o.limitPx) }),
     filledQuantity,
     ...(o.timestamp ? { submittedAt: new Date(o.timestamp).toISOString() } : {}),
   };

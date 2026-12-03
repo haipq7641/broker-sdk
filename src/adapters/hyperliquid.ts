@@ -18,7 +18,7 @@ const WALLET_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 type HlMarginSummary = { accountValue?: string };
 type HlClearinghouseState = {
   marginSummary?: HlMarginSummary;
-  assetPositions?: { position?: { coin?: string; szi?: string; positionValue?: string } }[];
+  assetPositions?: { position?: { coin?: string; szi?: string; positionValue?: string; entryPx?: string } }[];
 };
 type HlSpotState = { balances?: { coin?: string; total?: string; entryNtl?: string }[] };
 type HlFill = {
@@ -71,11 +71,14 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
     const quantity = asFiniteNumber(position?.szi);
     if (!position?.coin || quantity === undefined || quantity === 0) continue;
     const marketValue = asFiniteNumber(position.positionValue);
+    // KVN fork: Hyperliquid reports the entry price as entryPx.
+    const averageEntryPrice = asFiniteNumber(position.entryPx);
     // Perp positions are perpetual futures, whatever the underlying coin.
     perpsPositions.push({
       symbol: position.coin,
       quantity,
       ...(marketValue !== undefined ? { marketValue } : {}),
+      ...(averageEntryPrice !== undefined ? { averageEntryPrice } : {}),
       assetClass: "futures",
     });
   }

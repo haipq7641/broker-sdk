@@ -29,6 +29,18 @@ describe("Hyperliquid fills", () => {
   });
 });
 
+describe("Hyperliquid perp positions", () => {
+  it("carry the entry price Hyperliquid reports", async () => {
+    const fetch = stubInfo({
+      clearinghouseState: { assetPositions: [{ position: { coin: "BTC", szi: "-0.01", positionValue: "900", entryPx: "95000.0" } }] },
+    });
+    const snapshot = await connect({ broker: "hyperliquid", credentials: { walletAddress: ADDRESS }, fetch }).fetchSnapshot();
+    expect(snapshot.accounts[0]?.positions).toEqual([
+      { symbol: "BTC", quantity: -0.01, marketValue: 900, averageEntryPrice: 95000, assetClass: "futures" },
+    ]);
+  });
+});
+
 describe("Binance futures fills", () => {
   it("carry the id of the order they filled, as the composite Order.id", () => {
     const trades = parseBinanceFuturesTrades(

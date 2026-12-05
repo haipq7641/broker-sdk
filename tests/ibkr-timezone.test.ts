@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { connect } from "../src/index.js";
 import { parseFlexStatement } from "../src/adapters/ibkr-flex.js";
+import { mockFetch } from "./mock-fetch.js";
 
 const xml = (raw: string, attribute = "dateTime") =>
   `<FlexQueryResponse><FlexStatement accountId="U_TEST"><Trade symbol="MCL" buySell="BUY" quantity="1" tradePrice="70" ibCommission="-1" ${attribute}="${raw}" /></FlexStatement></FlexQueryResponse>`;
@@ -65,7 +66,7 @@ describe("IBKR statement timestamps", () => {
     const fetch = vi.fn();
     const options = { statementTimeZone: zone as string };
     expect(() => parseFlexStatement(xml("20260918;085905"), options)).toThrow(/IANA statement timezone/);
-    expect(() => connect({ broker: "ibkr-flex", credentials: { flexToken: "test", flexQueryId: "test" }, fetch, ...options }))
+    expect(() => connect({ broker: "ibkr-flex", credentials: { flexToken: "test", flexQueryId: "test" }, fetch: mockFetch(fetch), ...options }))
       .toThrow(/IANA statement timezone/);
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -75,7 +76,7 @@ describe("IBKR statement timestamps", () => {
       .mockResolvedValueOnce(new Response("<FlexStatementResponse><Status>Success</Status><ReferenceCode>test</ReferenceCode></FlexStatementResponse>"))
       .mockResolvedValueOnce(new Response(xml("20260918;085905")));
     const snapshot = await connect({ broker: "ibkr-flex", credentials: { flexToken: "test", flexQueryId: "test" },
-      statementTimeZone: "America/New_York", fetch }).fetchSnapshot();
+      statementTimeZone: "America/New_York", fetch: mockFetch(fetch) }).fetchSnapshot();
     expect(snapshot.accounts[0]!.trades[0]!.executedAt).toBe("2026-09-18T12:59:05.000Z");
     expect(fetch).toHaveBeenCalledTimes(2);
   });

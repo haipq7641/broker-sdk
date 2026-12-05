@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { connect, createPortfolio, listBrokers } from "../src/index.js";
 import { MissingCredentialsError } from "../src/errors.js";
+import { mockFetch } from "./mock-fetch.js";
 
 /** Fake fetch serving Trading212's three endpoints from fixtures. */
-const trading212Fetch = ((url: string | URL) => {
+const trading212Fetch = mockFetch((url) => {
   const path = String(url);
   const body = path.endsWith("/equity/account/info")
     ? { currencyCode: "EUR", id: 7 }
@@ -12,7 +13,7 @@ const trading212Fetch = ((url: string | URL) => {
       ? { total: 1000, free: 400 }
       : [{ ticker: "AAPL_US_EQ", quantity: 1, currentPrice: 190 }];
   return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
-}) as typeof fetch;
+});
 
 describe("connect()", () => {
   it("fetches a normalized snapshot through an injected fetch", async () => {
@@ -41,9 +42,9 @@ describe("connect()", () => {
     const connection = connect({
       broker: "trading212",
       credentials: { apiKey: "" },
-      fetch: (() => {
+      fetch: mockFetch(() => {
         throw new Error("network must not be touched");
-      }) as typeof fetch,
+      }),
     });
     await expect(connection.fetchSnapshot()).rejects.toBeInstanceOf(MissingCredentialsError);
   });
@@ -57,7 +58,7 @@ describe("createPortfolio()", () => {
       broker: "kraken",
       credentials: { apiKey: "k", apiSecret: Buffer.from("s").toString("base64") },
       label: "Broken Kraken",
-      fetch: (() => Promise.resolve(new Response("{}", { status: 403 }))) as typeof fetch,
+      fetch: mockFetch(() => Promise.resolve(new Response("{}", { status: 403 }))),
     });
 
     const result = await portfolio.fetchAll();

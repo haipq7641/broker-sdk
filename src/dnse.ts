@@ -157,3 +157,5 @@ export function createDnseClient(options: DnseClientOptions) {
       request({ method: "GET", path: "/price/ohlc", query, parse: parseOhlc }),
   };
 }
+
+export { subscribeDnseStream, type DnseStreamStatus } from "./dnse-stream";

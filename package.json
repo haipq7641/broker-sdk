@@ -95,6 +95,11 @@
       "import": "./dist/dnse-modify.js",
       "require": "./dist/dnse-modify.cjs"
     },
+    "./dnse-events": {
+      "types": "./dist/dnse-events.d.ts",
+      "import": "./dist/dnse-events.js",
+      "require": "./dist/dnse-events.cjs"
+    },
     "./fx": {
       "types": "./dist/fx.d.ts",
       "import": "./dist/fx.js",

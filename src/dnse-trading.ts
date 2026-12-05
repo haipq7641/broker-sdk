@@ -77,7 +77,7 @@ const isPositiveInt = (value: unknown): value is number => isCount(value) && val
 const SYMBOL = /^[A-Z0-9]{1,16}$/;
 
 /** Ids are numbers in the book and detail, strings in the place reply, and `YYYYMMDD_<id>` in history (the date is the order's transDate). */
-function orderId(id: unknown, transDate: unknown): string | undefined {
+export function orderId(id: unknown, transDate: unknown): string | undefined {
   if (typeof id === "number") return isCount(id) ? String(id) : undefined;
   if (typeof id !== "string") return undefined;
   const dated = /^(\d{8})_(\d+)$/.exec(id);

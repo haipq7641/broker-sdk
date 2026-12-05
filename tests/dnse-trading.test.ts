@@ -169,7 +169,7 @@ describe("DNSE place order", () => {
   });
 
   test("odd input, a subaccount the credentials do not own and Live never reach the order endpoint", async () => {
-    const { trading, posts, calls } = sandbox(() => placed());
+    const { trading, calls } = sandbox(() => placed());
     for (const bad of [
       { price: 94100.5 }, { price: 0 }, { quantity: 0 }, { quantity: 1.5 }, { loanPackageId: 0 },
       { symbol: "fpt/../x" }, { side: "BUY" }, { orderType: "MP" },

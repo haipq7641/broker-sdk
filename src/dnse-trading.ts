@@ -101,7 +101,7 @@ function demoClient({ credentials, mode = "demo", fetch }: Options) {
 const invalidOrder = () => new Error("Invalid DNSE order response");
 
 /** `scoped` rows carry their own accountNo (place, book, detail); history rows do not, their envelope does. */
-function parseOrder(row: unknown, accountNo: string, scoped: boolean): DnseOrder {
+export function parseOrder(row: unknown, accountNo: string, scoped: boolean): DnseOrder {
   if (!isRecord(row)) throw invalidOrder();
   const id = orderId(row.id, row.transDate);
   const { symbol, side, orderStatus } = row;

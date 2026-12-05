@@ -90,6 +90,11 @@
       "import": "./dist/dnse-trading.js",
       "require": "./dist/dnse-trading.cjs"
     },
+    "./dnse-modify": {
+      "types": "./dist/dnse-modify.d.ts",
+      "import": "./dist/dnse-modify.js",
+      "require": "./dist/dnse-modify.cjs"
+    },
     "./fx": {
       "types": "./dist/fx.d.ts",
       "import": "./dist/fx.js",

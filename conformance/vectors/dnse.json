@@ -1,0 +1,28 @@
+{
+  "broker": "dnse",
+  "description": "A Sandbox stock subaccount preserves its leading zeros, values open shares in VND and deducts debt from equity.",
+  "raw": [
+    {
+      "id": "0000123",
+      "balance": { "totalCash": 400000, "availableCash": 300000, "totalDebt": 10000 },
+      "positions": [
+        { "id": "12", "symbol": "FPT", "short": false, "openQuantity": 5, "costPrice": 80000, "marketPrice": 90000 },
+        { "id": "13", "symbol": "DSE", "short": false, "openQuantity": 0, "costPrice": 20000, "marketPrice": 25000 }
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "id": "0000123",
+      "name": "0000123",
+      "currency": "VND",
+      "environment": "paper",
+      "equity": 840000,
+      "cash": 300000,
+      "positions": [
+        { "id": "12", "symbol": "FPT", "quantity": 5, "marketValue": 450000, "averageEntryPrice": 80000, "assetClass": "equity" }
+      ],
+      "trades": []
+    }
+  ]
+}

@@ -77,7 +77,7 @@ const isPositiveInt = (value: unknown): value is number => isCount(value) && val
 const SYMBOL = /^[A-Z0-9]{1,16}$/;
 
 /** Ids are numbers in the book and detail, strings in the place reply, and `YYYYMMDD_<id>` in history (the date is the order's transDate). */
-function orderId(id: unknown, transDate: unknown): string | undefined {
+export function orderId(id: unknown, transDate: unknown): string | undefined {
   if (typeof id === "number") return isCount(id) ? String(id) : undefined;
   if (typeof id !== "string") return undefined;
   const dated = /^(\d{8})_(\d+)$/.exec(id);
@@ -101,7 +101,7 @@ function demoClient({ credentials, mode = "demo", fetch }: Options) {
 const invalidOrder = () => new Error("Invalid DNSE order response");
 
 /** `scoped` rows carry their own accountNo (place, book, detail); history rows do not, their envelope does. */
-function parseOrder(row: unknown, accountNo: string, scoped: boolean): DnseOrder {
+export function parseOrder(row: unknown, accountNo: string, scoped: boolean): DnseOrder {
   if (!isRecord(row)) throw invalidOrder();
   const id = orderId(row.id, row.transDate);
   const { symbol, side, orderStatus } = row;

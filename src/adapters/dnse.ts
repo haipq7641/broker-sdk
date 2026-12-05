@@ -75,8 +75,8 @@ async function readSubaccounts(client: ReturnType<typeof demoClient>): Promise<s
 }
 
 /** Only the subaccount numbers associated with these Sandbox credentials. */
-export function listDnseSubaccounts(credentials: Credentials, mode?: Mode) {
-  return readSubaccounts(demoClient(credentials, mode));
+export function listDnseSubaccounts(credentials: Credentials, mode?: Mode, fetch?: typeof globalThis.fetch) {
+  return readSubaccounts(demoClient(credentials, mode, fetch));
 }
 
 type DnseRaw = {

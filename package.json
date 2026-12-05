@@ -80,6 +80,11 @@
       "import": "./dist/dnse.js",
       "require": "./dist/dnse.cjs"
     },
+    "./dnse-preflight": {
+      "types": "./dist/dnse-preflight.d.ts",
+      "import": "./dist/dnse-preflight.js",
+      "require": "./dist/dnse-preflight.cjs"
+    },
     "./fx": {
       "types": "./dist/fx.d.ts",
       "import": "./dist/fx.js",

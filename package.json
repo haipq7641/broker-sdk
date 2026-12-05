@@ -85,6 +85,11 @@
       "import": "./dist/dnse-preflight.js",
       "require": "./dist/dnse-preflight.cjs"
     },
+    "./dnse-trading": {
+      "types": "./dist/dnse-trading.d.ts",
+      "import": "./dist/dnse-trading.js",
+      "require": "./dist/dnse-trading.cjs"
+    },
     "./fx": {
       "types": "./dist/fx.d.ts",
       "import": "./dist/fx.js",

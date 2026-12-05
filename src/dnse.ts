@@ -28,11 +28,26 @@ export function signDnseRequest(
   });
 }
 
+/** A non-2xx reply. `code` and `detail` are DNSE's own error code and message, with secrets scrubbed; the Error message never carries them. */
 export class DnseHttpError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string, readonly detail?: string) {
     super(`DNSE returned HTTP ${status}`);
     this.name = "DnseHttpError";
   }
+}
+
+async function httpError(response: Response, secrets: string[]) {
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text());
+  } catch {
+    body = undefined;
+  }
+  const { code, message } = isRecord(body) ? body : ({} as Record<string, unknown>);
+  const detail = typeof message === "string"
+    ? secrets.reduce((text, secret) => (secret ? text.replaceAll(secret, "***") : text), message).slice(0, 300)
+    : undefined;
+  return new DnseHttpError(response.status, typeof code === "string" && /^[\w-]{1,32}$/.test(code) ? code : undefined, detail);
 }
 
 export type DnseInstrumentsQuery = {
@@ -122,6 +137,9 @@ export function createDnseClient(options: DnseClientOptions) {
     query?: DnseQuery;
     body?: object;
     tradingToken?: string;
+    /** Extra values (an OTP) a DNSE error message must not repeat. */
+    redact?: string[];
+    /** Gets the decoded JSON body; the raw text when it is not JSON; undefined when it is empty. */
     parse: (value: unknown) => T;
   }): Promise<T> {
     const url = new URL(args.path, origin);
@@ -145,8 +163,17 @@ export function createDnseClient(options: DnseClientOptions) {
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new DnseHttpError(response.status);
-    return args.parse(await response.json());
+    if (!response.ok) {
+      throw await httpError(response, [options.apiKey, options.apiSecret, args.tradingToken ?? "", ...(args.redact ?? [])]);
+    }
+    const text = await response.text();
+    let value: unknown = text || undefined;
+    try {
+      if (text) value = JSON.parse(text);
+    } catch {
+      // Not JSON: every decoder refuses the raw text.
+    }
+    return args.parse(value);
   }
 
   return {

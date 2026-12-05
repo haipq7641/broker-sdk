@@ -9,6 +9,7 @@ export default defineConfig({
     orders: "src/orders.ts",
     dnse: "src/dnse.ts",
     "dnse-preflight": "src/dnse-preflight.ts",
+    "dnse-trading": "src/dnse-trading.ts",
     fx: "src/fx.ts",
     "connect/index": "src/connect/index.tsx",
     "connect/core": "src/connect/core.ts",

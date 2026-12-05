@@ -7,6 +7,7 @@ export default defineConfig({
     stats: "src/stats.ts",
     csv: "src/csv.ts",
     orders: "src/orders.ts",
+    dnse: "src/dnse.ts",
     fx: "src/fx.ts",
     "connect/index": "src/connect/index.tsx",
     "connect/core": "src/connect/core.ts",

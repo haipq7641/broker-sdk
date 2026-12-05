@@ -75,6 +75,11 @@
       "import": "./dist/orders.js",
       "require": "./dist/orders.cjs"
     },
+    "./dnse": {
+      "types": "./dist/dnse.d.ts",
+      "import": "./dist/dnse.js",
+      "require": "./dist/dnse.cjs"
+    },
     "./fx": {
       "types": "./dist/fx.d.ts",
       "import": "./dist/fx.js",

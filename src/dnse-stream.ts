@@ -1,4 +1,4 @@
-import { createHmac, randomInt } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { DnseCredentials } from "./dnse";
 
 export type DnseStreamStatus = "connecting" | "subscribed" | "reconnecting";
@@ -17,7 +17,7 @@ let lastNonce = 0;
 function authFrame({ apiKey, apiSecret }: DnseCredentials) {
   const now = Date.now();
   const timestamp = Math.floor(now / 1000);
-  lastNonce = Math.max(lastNonce + 1, now * 1000 + randomInt(1000));
+  lastNonce = Math.max(lastNonce + 1, now * 1000 + randomBytes(2).readUInt16BE() % 1000);
   const nonce = String(lastNonce);
   const signature = createHmac("sha256", apiSecret)
     .update(`${apiKey}:${timestamp}:${nonce}`).digest("hex");

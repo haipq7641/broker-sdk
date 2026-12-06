@@ -3,6 +3,7 @@ import { binance } from "./binance.js";
 import { bybit } from "./bybit.js";
 import { coinbase } from "./coinbase.js";
 import { cryptoCom } from "./crypto-com.js";
+import { dnse } from "./dnse.js";
 import { etrade } from "./etrade.js";
 import { gemini } from "./gemini.js";
 import { hyperliquid } from "./hyperliquid.js";
@@ -109,6 +110,7 @@ export const adapters = {
   bybit,
   coinbase,
   "crypto-com": cryptoCom,
+  dnse,
   etrade,
   gemini,
   hyperliquid,

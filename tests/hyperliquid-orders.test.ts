@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { requiredFields } from "../src/connect/core.js";
-import { BrokerError } from "../src/errors.js";
+import { BrokerError, BrokerRejectedError } from "../src/errors.js";
 import { listBrokers } from "../src/index.js";
 import { connectTrading, LIVE_TRADING_ACKNOWLEDGEMENT, LiveTradingBlockedError } from "../src/orders.js";
 import { resolveMarket, toOrderInput } from "../src/orders/hyperliquid.js";
@@ -166,20 +166,30 @@ describe("connectTrading hyperliquid", () => {
     expect(calls.at(-1)!.body.action.orders[0]).toMatchObject({ r: true, t: { limit: { tif: "Gtc" } } });
   });
 
-  it("raises Hyperliquid's rejection as a BrokerError", async () => {
-    const trading = connectTrading({
-      broker: "hyperliquid", credentials: { apiWalletKey: API_KEY },
-      fetch: stubHyperliquid([], () => ok([{ error: "Insufficient margin to place order." }])),
-    });
-    await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1 })).rejects.toThrow(
-      new BrokerError("hyperliquid", "Insufficient margin to place order."),
-    );
+  it("raises Hyperliquid's rejection as a BrokerRejectedError", async () => {
+    for (const reply of [ok([{ error: "Insufficient margin to place order." }]), { status: "err", response: "Insufficient margin to place order." }]) {
+      const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid([], () => reply) });
+      const err = await trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1 }).catch((e) => e);
+      expect(err).toBeInstanceOf(BrokerRejectedError);
+      expect(err.message).toBe("Insufficient margin to place order.");
+    }
+  });
+
+  it("a failure before the order action is a rejection; a bad answer after it is not", async () => {
+    const down = (() => Promise.reject(new TypeError("fetch failed"))) as unknown as typeof fetch;
+    const offline = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: down });
+    await expect(offline.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1 })).rejects.toBeInstanceOf(BrokerRejectedError);
+
+    const noId = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid([], () => ok([])) });
+    const err = await noId.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(BrokerError);
+    expect(err).not.toBeInstanceOf(BrokerRejectedError);
   });
 
   it("rejects day/fok, leverage above the max, and a missing key before any order is sent", async () => {
     const calls: Call[] = [];
     const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => ok([])) });
-    await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1, timeInForce: "day" })).rejects.toThrow("gtc, ioc, or alo");
+    await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1, timeInForce: "day" })).rejects.toBeInstanceOf(BrokerRejectedError);
     await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "market", quantity: 1, leverage: 41 })).rejects.toThrow("Max leverage for BTC is 40x");
     expect(calls.filter((c) => c.url.endsWith("/exchange"))).toEqual([]);
     expect(() => connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: "" } })).toThrow("API Wallet key");

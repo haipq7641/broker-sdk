@@ -38,6 +38,18 @@ export class BrokerRequestError extends BrokerError {
 }
 
 /**
+ * KVN fork: the broker refused the order (or the SDK stopped before sending it), so no order exists.
+ * Callers may undo what they recorded for it. Other failures of a send may have placed the order.
+ */
+export class BrokerRejectedError extends BrokerError {
+  constructor(broker: string, message: string, options?: { cause?: unknown }) {
+    super(broker, message);
+    this.name = "BrokerRejectedError";
+    if (options && "cause" in options) this.cause = options.cause;
+  }
+}
+
+/**
  * The adapter does not implement an optional capability (e.g. `fetchBars`
  * on a broker with no market-data endpoints), or does not support the
  * requested variant of it (a timeframe the venue cannot serve).

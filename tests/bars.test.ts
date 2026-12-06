@@ -12,15 +12,16 @@ import {
 } from "../src/adapters/tradier-bars.js";
 import { MissingCredentialsError, UnsupportedCapabilityError } from "../src/errors.js";
 import { connect, listBrokers, supportsBars, MAX_BARS } from "../src/index.js";
+import { mockFetch } from "./mock-fetch.js";
 
 /** Records every URL a connection hits and serves canned bodies in order. */
 const recordingFetch = (bodies: unknown[]) => {
   const urls: string[] = [];
-  const fetch = ((url: string | URL) => {
+  const fetch = mockFetch((url) => {
     urls.push(String(url));
     const body = bodies[Math.min(urls.length - 1, bodies.length - 1)];
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
-  }) as typeof globalThis.fetch;
+  });
   return { fetch, urls };
 };
 
@@ -269,9 +270,9 @@ describe("connection.fetchBars()", () => {
   });
 
   it("refuses before any network call when credentials are missing or the timeframe is unsupported", async () => {
-    const untouchable = (() => {
+    const untouchable = mockFetch(() => {
       throw new Error("network must not be touched");
-    }) as typeof globalThis.fetch;
+    });
     const tradier = connect({ broker: "tradier", credentials: { accessToken: "t" }, fetch: untouchable });
     await expect(tradier.fetchBars("AAPL", { timeframe: "1h" })).rejects.toBeInstanceOf(UnsupportedCapabilityError);
     const alpaca = connect({ broker: "alpaca", credentials: { apiKey: "", apiSecret: "" }, fetch: untouchable });
@@ -282,9 +283,9 @@ describe("connection.fetchBars()", () => {
     const connection = connect({
       broker: "kraken",
       credentials: { apiKey: "k", apiSecret: "cw==" },
-      fetch: (() => {
+      fetch: mockFetch(() => {
         throw new Error("network must not be touched");
-      }) as typeof globalThis.fetch,
+      }),
     });
     expect(typeof connection.fetchBars).toBe("function");
     const error = await connection.fetchBars("BTC/USD", { timeframe: "1d" }).catch((e: unknown) => e);

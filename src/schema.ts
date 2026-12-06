@@ -16,6 +16,8 @@ export type AssetClass = "equity" | "option" | "futures" | "forex" | "crypto" | 
 
 /** An open position. Negative `quantity` means short. */
 export type Position = {
+  /** Broker-side position ID when the provider reports one. */
+  id?: string;
   symbol: string;
   quantity: number;
   /**

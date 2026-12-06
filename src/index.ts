@@ -7,6 +7,7 @@ import type { Bar, BarsRequest, BrokerSnapshot, CredentialField } from "./schema
 
 export * from "./schema.js";
 export * from "./errors.js";
+export { listDnseSubaccounts } from "./adapters/dnse.js";
 export { adapters, getAdapter } from "./adapters/index.js";
 export type { AnyBrokerAdapter, BrokerAdapter, BrokerId } from "./adapters/index.js";
 export type { Mode, TestNetworkName } from "./modes.js";
@@ -19,6 +20,7 @@ export type BrokerCredentials = {
   bybit: { apiKey: string; apiSecret: string };
   coinbase: { clientId: string; clientSecret: string; refreshToken: string; accessToken?: string; expiresAt?: string };
   "crypto-com": { apiKey: string; apiSecret: string };
+  dnse: { apiKey: string; apiSecret: string; accountNo?: string };
   etrade: {
     consumerKey: string;
     consumerSecret: string;
@@ -215,6 +217,7 @@ export type BrokerInfo = {
 };
 
 const modesOf = (id: BrokerId): Pick<BrokerInfo, "modes" | "testNetworkName"> => {
+  if (id === "dnse") return { modes: ["demo"], testNetworkName: "sandbox" };
   const hosts = (MODE_HOSTS as Partial<Record<BrokerId, { testNetworkName: TestNetworkName }>>)[id];
   return hosts ? { modes: ["demo", "live"], testNetworkName: hosts.testNetworkName } : { modes: ["live"] };
 };

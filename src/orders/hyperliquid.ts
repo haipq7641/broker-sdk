@@ -1,5 +1,5 @@
 import { rejectResponse } from "../adapters/http.js";
-import { BrokerError, MissingCredentialsError } from "../errors.js";
+import { BrokerError, BrokerRejectedError, MissingCredentialsError } from "../errors.js";
 import { hostFor } from "../modes.js";
 import {
   cancelAction,
@@ -178,9 +178,9 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       signature: signL1Action(key, action, nonce, mode),
       vaultAddress: null,
     });
-    if (reply.status !== "ok") return fail(String(reply.response));
+    if (reply.status !== "ok") throw new BrokerRejectedError("hyperliquid", String(reply.response));
     const status = reply.response.data?.statuses[0];
-    if (status && typeof status === "object" && "error" in status) return fail(status.error);
+    if (status && typeof status === "object" && "error" in status) throw new BrokerRejectedError("hyperliquid", status.error);
     return status;
   };
 
@@ -200,30 +200,37 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     return [...open.map((o) => toHyperliquidOrder(o)), ...closedHyperliquidOrders(history)].slice(0, listOptions?.limit ?? 100);
   };
 
+  const prepareOrder = async (request: HyperliquidOrderRequest) => {
+    const { timeInForce, ...rest } = request;
+    validateOrderRequest("hyperliquid", rest, { notional: false });
+    const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
+    const [meta, spotMeta] = await markets();
+    const market = resolveMarket(request.symbol, request.marketType ?? "perp", meta, spotMeta);
+    if (request.leverage !== undefined && !market.spot && request.leverage > market.maxLeverage) {
+      fail(`Max leverage for ${request.symbol} is ${market.maxLeverage}x`);
+    }
+    const mid = request.type === "market" ? Number((await info<Record<string, string>>("allMids"))[market.coin]) : undefined;
+    const input = toOrderInput(market, {
+      side: request.side,
+      type: request.type,
+      size: request.quantity!,
+      price: request.limitPrice,
+      mid,
+      tif,
+      reduceOnly: request.reduceOnly ?? false,
+    });
+    if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
+    return { market, input };
+  };
+
   return {
     broker: "hyperliquid",
     environment: mode === "live" ? "live" : "sandbox",
     placeOrder: async (request) => {
-      const { timeInForce, ...rest } = request;
-      validateOrderRequest("hyperliquid", rest, { notional: false });
-      const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
-      const [meta, spotMeta] = await markets();
-      const market = resolveMarket(request.symbol, request.marketType ?? "perp", meta, spotMeta);
-      if (request.leverage !== undefined && !market.spot && request.leverage > market.maxLeverage) {
-        fail(`Max leverage for ${request.symbol} is ${market.maxLeverage}x`);
-      }
-      const mid = request.type === "market" ? Number((await info<Record<string, string>>("allMids"))[market.coin]) : undefined;
-      const input = toOrderInput(market, {
-        side: request.side,
-        type: request.type,
-        size: request.quantity!,
-        price: request.limitPrice,
-        mid,
-        tif,
-        reduceOnly: request.reduceOnly ?? false,
+      // KVN fork: nothing before the order action can place the order, so any failure there is a rejection.
+      const { market, input } = await prepareOrder(request).catch((e: unknown) => {
+        throw e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
       });
-      if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
-
       const status = await send(orderAction(input));
       if (!status || typeof status !== "object") return fail("Hyperliquid returned no order status");
       const filled = "filled" in status ? status.filled : undefined;

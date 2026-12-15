@@ -53,6 +53,8 @@ export type Order = {
   filledQuantity: number;
   filledAvgPrice?: number;
   submittedAt?: string;
+  /** KVN fork: the order is live, but something sent with it was refused (a Hyperliquid TP/SL leg). */
+  warning?: string;
 };
 
 /**

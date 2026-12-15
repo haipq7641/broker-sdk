@@ -126,11 +126,13 @@ export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): Hyp
 export const toTriggerInputs = (
   m: HyperliquidMarket,
   entry: HyperliquidOrderInput,
-  reference: number,
+  reference: number | undefined,
   { takeProfit, stopLoss }: { takeProfit?: number | undefined; stopLoss?: number | undefined },
 ): HyperliquidTriggerInput[] => {
   if (takeProfit === undefined && stopLoss === undefined) return [];
   if (m.spot) throw new BrokerError("hyperliquid", "Take profit and stop loss are for perp orders only");
+  if (reference === undefined || !Number.isFinite(reference))
+    throw new BrokerError("hyperliquid", "No entry price to check take profit and stop loss against");
   const long = entry.isBuy;
   const side = long ? "a long" : "a short";
   if (takeProfit !== undefined && !(long ? takeProfit > reference : takeProfit < reference))
@@ -270,7 +272,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       tif,
       reduceOnly: request.reduceOnly ?? false,
     });
-    const triggers = toTriggerInputs(market, input, request.type === "market" ? mid! : request.limitPrice!, request);
+    const triggers = toTriggerInputs(market, input, request.type === "market" ? mid : request.limitPrice, request);
     if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
     return { market, input, triggers };
   };
@@ -287,10 +289,12 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       if (!status || typeof status !== "object") return fail("Hyperliquid returned no order status");
       const filled = "filled" in status ? status.filled : undefined;
       const oid = filled ? filled.oid : "resting" in status ? status.resting.oid : fail("Hyperliquid returned no order id");
-      // The entry is in: a refused TP/SL must not read as a refused order.
+      // The entry is live: a refused TP/SL comes back as a warning on it, never as a failed order.
       const refused = triggerStatuses.find((s) => typeof s === "object" && "error" in s);
-      if (refused && typeof refused === "object" && "error" in refused)
-        fail(`Order ${market.coin}:${oid} was placed, but its take profit / stop loss was refused: ${refused.error}`);
+      const warning =
+        refused && typeof refused === "object" && "error" in refused
+          ? `Take profit / stop loss refused: ${refused.error}`
+          : undefined;
       return {
         id: `${market.coin}:${oid}`,
         symbol: request.symbol,
@@ -302,6 +306,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
         filledQuantity: filled ? Number(filled.totalSz) : 0,
         ...(filled ? { filledAvgPrice: Number(filled.avgPx) } : {}),
         submittedAt: new Date().toISOString(),
+        ...(warning ? { warning } : {}),
       };
     },
     getOrder: unsupported,

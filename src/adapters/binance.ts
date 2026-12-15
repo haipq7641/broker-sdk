@@ -29,6 +29,8 @@ type BinanceAccount = {
 type BinanceFuturesAccount = {
   /** USDT only in single-asset mode, so equity is summed from `assets` instead. */
   totalMarginBalance?: string;
+  /** KVN fork: margin free for new orders, in USD. */
+  availableBalance?: string;
   /** One row per margin asset, in that asset's units. */
   assets?: { asset?: string; marginBalance?: string }[];
 };
@@ -178,7 +180,10 @@ const futuresEquity = (account: BinanceFuturesAccount, usdtPrices: Record<string
 const normalize = (raw: BinanceRaw): Account[] => {
   const positions: Position[] = [];
   let equity = 0;
+  let cash: number | undefined;
   for (const entry of raw.account.balances ?? []) {
+    // KVN fork: KVN's Binance spot pairs quote in USDT.
+    if (entry.asset === "USDT") cash = asFiniteNumber(entry.free);
     const quantity = (asFiniteNumber(entry.free) ?? Number.NaN) + (asFiniteNumber(entry.locked) ?? Number.NaN);
     if (!Number.isFinite(quantity) || quantity <= 0) continue;
     const marketValue = usdValue(entry.asset, quantity, raw.usdtPrices);
@@ -197,16 +202,19 @@ const normalize = (raw: BinanceRaw): Account[] => {
       name: "Binance spot",
       currency: "USD",
       equity,
+      ...(cash === undefined ? {} : { cash, cashCurrency: "USDT" }),
       positions,
       trades: [],
     },
   ];
   if (raw.futures) {
+    const futuresCash = asFiniteNumber(raw.futures.account.availableBalance);
     accounts.push({
       id: "binance-usdm-futures",
       name: "Binance USDⓈ-M futures",
       currency: "USD",
       equity: futuresEquity(raw.futures.account, raw.usdtPrices),
+      ...(futuresCash === undefined ? {} : { cash: futuresCash }),
       positions: futuresPositions(raw.futures.positions),
       trades: parseBinanceFuturesTrades(raw.futures.trades, raw.futures.bnbUsdtHourly),
     });

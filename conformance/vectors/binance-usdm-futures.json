@@ -226,6 +226,8 @@
   "expected": [
     {
       "id": "binance-spot",
+      "cash": 10,
+      "cashCurrency": "USDT",
       "name": "Binance spot",
       "currency": "USD",
       "equity": 10,

@@ -18,9 +18,11 @@ const WALLET_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 type HlMarginSummary = { accountValue?: string };
 type HlClearinghouseState = {
   marginSummary?: HlMarginSummary;
+  /** KVN fork: what the account can still trade or withdraw with. */
+  withdrawable?: string;
   assetPositions?: { position?: { coin?: string; szi?: string; positionValue?: string; entryPx?: string } }[];
 };
-type HlSpotState = { balances?: { coin?: string; total?: string; entryNtl?: string }[] };
+type HlSpotState = { balances?: { coin?: string; total?: string; hold?: string; entryNtl?: string }[] };
 type HlFill = {
   coin?: string;
   px?: string;
@@ -85,6 +87,7 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
 
   const spotPositions: Position[] = [];
   let spotEquity = 0;
+  let spotCash: number | undefined;
   for (const balance of raw.spot.balances ?? []) {
     const quantity = asFiniteNumber(balance.total);
     if (!balance.coin || quantity === undefined || quantity === 0) continue;
@@ -92,6 +95,8 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
     const marketValue =
       balance.coin === "USDC" || balance.coin === "USDT" ? quantity : asFiniteNumber(balance.entryNtl);
     if (marketValue !== undefined) spotEquity += marketValue;
+    // KVN fork: spot pairs quote in USDC; what an open order holds is not free.
+    if (balance.coin === "USDC") spotCash = quantity - (asFiniteNumber(balance.hold) ?? 0);
     spotPositions.push({
       symbol: balance.coin,
       quantity,
@@ -100,6 +105,7 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
     });
   }
 
+  const perpsCash = asFiniteNumber(raw.perps.withdrawable);
   const shortAddress = `${address.slice(0, 6)}…${address.slice(-4)}`;
   const accounts: Account[] = [
     {
@@ -107,6 +113,7 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
       name: `Hyperliquid Perps ${shortAddress}`,
       currency: "USD",
       equity: asFiniteNumber(raw.perps.marginSummary?.accountValue) ?? 0,
+      ...(perpsCash === undefined ? {} : { cash: perpsCash }),
       positions: perpsPositions,
       trades: parseHyperliquidFills(Array.isArray(raw.fills) ? raw.fills : []),
     },
@@ -117,6 +124,7 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
       name: `Hyperliquid Spot ${shortAddress}`,
       currency: "USD",
       equity: spotEquity,
+      ...(spotCash === undefined ? {} : { cash: spotCash, cashCurrency: "USDC" }),
       positions: spotPositions,
       trades: [],
     });

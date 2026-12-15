@@ -85,6 +85,23 @@ describe("Binance trading info", () => {
     expect(await trading.tradingInfo!({ symbol: "BTCUSDT" })).toEqual({});
   });
 
+  it("futures: a refused read leaves only its own value undefined", async () => {
+    const replies: Record<string, unknown> = {
+      "/fapi/v1/leverageBracket": [{ symbol: "BTCUSDT", brackets: [{ initialLeverage: 125 }] }],
+      "/fapi/v1/commissionRate": { symbol: "BTCUSDT", makerCommissionRate: "0.0002", takerCommissionRate: "0.0005" },
+    };
+    const fetch: typeof globalThis.fetch = ((input: string | URL) => {
+      const { pathname } = new URL(String(input));
+      return Promise.resolve(
+        pathname in replies
+          ? new Response(JSON.stringify(replies[pathname]), { status: 200 })
+          : new Response(JSON.stringify({ code: -2015, msg: "Invalid API-key" }), { status: 400 }),
+      );
+    }) as typeof fetch;
+    const trading = connectTrading({ broker: "binance", market: "futures", credentials: KEYS, fetch });
+    expect(await trading.tradingInfo!({ symbol: "BTCUSDT" })).toEqual({ maxLeverage: 125, takerFee: 0.0005, makerFee: 0.0002 });
+  });
+
   it("spot: commission rates only, no leverage", async () => {
     const seen: string[] = [];
     const fetch = binanceRest(seen, {

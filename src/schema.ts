@@ -80,6 +80,8 @@ export type Account = {
   equity: number;
   /** Cash component of equity, when the broker reports it separately. */
   cash?: number;
+  /** KVN fork: the coin `cash` is held in (e.g. "USDT" on a spot account), when it is one coin rather than the account's margin pool. */
+  cashCurrency?: string;
   /** Live vs paper/sandbox, when the broker distinguishes (e.g. Alpaca). */
   environment?: "live" | "paper";
   positions: Position[];

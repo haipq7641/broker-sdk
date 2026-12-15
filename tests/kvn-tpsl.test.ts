@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BrokerError, BrokerRejectedError } from "../src/errors.js";
+import { BrokerRejectedError } from "../src/errors.js";
 import { connectTrading } from "../src/orders.js";
 import { signL1Action } from "../src/orders/hyperliquid-signing.js";
 
@@ -97,12 +97,17 @@ describe("Hyperliquid TP/SL", () => {
     expect(exchangeActions(calls)).toEqual([]);
   });
 
-  it("a refused trigger after an accepted entry is not a clear rejection: the entry may exist", async () => {
-    const err = await connect([], [{ resting: { oid: 5 } }, { error: "Invalid TP/SL price." }])
-      .placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000, takeProfit: 110000 })
-      .catch((e) => e);
-    expect(err).toBeInstanceOf(BrokerError);
-    expect(err).not.toBeInstanceOf(BrokerRejectedError);
-    expect(err.message).toContain("BTC:5");
+  it("a refused trigger after an accepted entry returns the live entry with a warning", async () => {
+    const order = await connect([], [{ resting: { oid: 5 } }, { error: "Invalid TP/SL price." }])
+      .placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000, takeProfit: 110000 });
+    expect(order).toMatchObject({ id: "BTC:5", status: "open", quantity: 0.01 });
+    expect(order.warning).toBe("Take profit / stop loss refused: Invalid TP/SL price.");
+  });
+
+  it("an order without a refused trigger has no warning", async () => {
+    const order = await connect([]).placeOrder({
+      symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000, takeProfit: 110000,
+    });
+    expect(order.warning).toBeUndefined();
   });
 });

@@ -86,6 +86,8 @@
     },
     {
       "id": "0x1234567890abcdef1234567890abcdef12345678-spot",
+      "cash": 100,
+      "cashCurrency": "USDC",
       "name": "Hyperliquid Spot 0x1234…5678",
       "currency": "USD",
       "equity": 350,

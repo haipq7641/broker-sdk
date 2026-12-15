@@ -188,6 +188,18 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
       return normalizeBinanceOrder(await call<BinanceOrderRow>("GET", "/api/v3/order", { symbol, ...idParam(idPart) }));
     },
     listOrders: (listOptions) => listBinanceOrders(call, "/api/v3", normalizeBinanceOrder, listOptions),
+    tradingInfo: async (target) => {
+      type Rates = { maker?: string; taker?: string };
+      const fees = await call<{ standardCommission?: Rates; taxCommission?: Rates }>("GET", "/api/v3/account/commission", {
+        symbol: target.symbol.toUpperCase(),
+      });
+      // The tax commission is charged on top of the standard one.
+      const rate = (side: keyof Rates) => {
+        const standard = asFiniteNumber(fees.standardCommission?.[side]);
+        return standard === undefined ? undefined : standard + (asFiniteNumber(fees.taxCommission?.[side]) ?? 0);
+      };
+      return { takerFee: rate("taker"), makerFee: rate("maker") };
+    },
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/api/v3/order", { symbol, ...idParam(idPart) });

@@ -33,6 +33,7 @@ export type {
   TimeInForce,
   TradingConnection,
   TradingEnvironment,
+  TradingInfo,
 } from "./orders/types.js";
 export { LiveTradingBlockedError, validateOrderRequest } from "./orders/types.js";
 export { LIVE_TRADING_ACKNOWLEDGEMENT, normalizeAlpacaOrder } from "./orders/alpaca.js";

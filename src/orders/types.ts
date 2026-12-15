@@ -55,6 +55,19 @@ export type Order = {
   submittedAt?: string;
 };
 
+/**
+ * KVN fork: what an order form needs about one market for this account. Fee rates are fractions
+ * (0.00045 = 0.045%). A value the broker does not report is undefined, never guessed.
+ */
+export type TradingInfo = {
+  /** The market's max leverage; undefined on spot. */
+  maxLeverage?: number | undefined;
+  /** The account's current leverage on the market; undefined when the broker reports none. */
+  leverage?: number | undefined;
+  takerFee?: number | undefined;
+  makerFee?: number | undefined;
+};
+
 export type TradingConnection = {
   readonly broker: string;
   readonly environment: TradingEnvironment;
@@ -67,6 +80,8 @@ export type TradingConnection = {
     symbol?: string;
   }) => Promise<Order[]>;
   cancelOrder: (orderId: string) => Promise<void>;
+  /** KVN fork: Binance and Hyperliquid only. */
+  tradingInfo?: (target: { symbol: string }) => Promise<TradingInfo>;
 };
 
 /** Raised when credentials would reach a live account without the explicit acknowledgement. */

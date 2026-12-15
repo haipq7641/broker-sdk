@@ -16,7 +16,15 @@ import {
   type HyperliquidOrderRow,
 } from "./hyperliquid-history.js";
 import { assertLiveAcknowledged, type TradingModeOptions } from "./mode.js";
-import { validateOrderRequest, type Order, type OrderRequest, type TimeInForce, type TradingConnection } from "./types.js";
+import { asFiniteNumber } from "../adapters/http.js";
+import {
+  validateOrderRequest,
+  type Order,
+  type OrderRequest,
+  type TimeInForce,
+  type TradingConnection,
+  type TradingInfo,
+} from "./types.js";
 
 /*
   KVN fork: Hyperliquid order placement, signed with an API Wallet (agent)
@@ -121,9 +129,14 @@ export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notion
   leverage?: number;
 };
 
-export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder"> & {
+export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo"> & {
   placeOrder: (request: HyperliquidOrderRequest) => Promise<Order>;
+  /** Fees and the position's leverage need the main wallet's walletAddress; without it they are undefined. */
+  tradingInfo: (target: { symbol: string; marketType?: HyperliquidMarketType }) => Promise<TradingInfo>;
 };
+
+type ClearinghouseState = { assetPositions: { position: { coin: string; leverage?: { value: number } } }[] };
+type UserFees = { userCrossRate?: string; userAddRate?: string; userSpotCrossRate?: string; userSpotAddRate?: string };
 
 export type HyperliquidTradingOptions = TradingModeOptions & {
   credentials: {
@@ -250,6 +263,21 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     },
     getOrder: unsupported,
     listOrders,
+    tradingInfo: async ({ symbol, marketType = "perp" }) => {
+      const user = options.credentials.walletAddress?.trim();
+      const [[meta, spotMeta], state, fees] = await Promise.all([
+        markets(),
+        user && marketType === "perp" ? info<ClearinghouseState>("clearinghouseState", { user }) : undefined,
+        user ? info<UserFees>("userFees", { user }) : undefined,
+      ]);
+      const market = resolveMarket(symbol, marketType, meta, spotMeta);
+      return {
+        maxLeverage: market.spot ? undefined : market.maxLeverage,
+        leverage: state?.assetPositions.find((p) => p.position.coin === market.coin)?.position.leverage?.value,
+        takerFee: asFiniteNumber(market.spot ? fees?.userSpotCrossRate : fees?.userCrossRate),
+        makerFee: asFiniteNumber(market.spot ? fees?.userSpotAddRate : fees?.userAddRate),
+      };
+    },
     cancelOrder: async (orderId) => {
       const separator = orderId.lastIndexOf(":");
       const coin = orderId.slice(0, separator);

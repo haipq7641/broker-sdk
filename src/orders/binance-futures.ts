@@ -1,3 +1,4 @@
+import { asFiniteNumber } from "../adapters/http.js";
 import { BrokerError } from "../errors.js";
 import { listBinanceOrders } from "./binance-history.js";
 import { hostFor } from "../modes.js";
@@ -70,6 +71,24 @@ export const connectBinanceFuturesTrading = (
       return normalize(await call<FuturesOrderRow>("GET", "/fapi/v1/order", { symbol, ...idParam(idPart) }));
     },
     listOrders: (listOptions) => listBinanceOrders(call, "/fapi/v1", normalize, listOptions),
+    tradingInfo: async (target) => {
+      const symbol = target.symbol.toUpperCase();
+      type Brackets = { symbol: string; brackets: { initialLeverage: number }[] };
+      const [brackets, risk, fees] = await Promise.all([
+        // Binance answers one symbol as an array, or as a bare object for some accounts.
+        call<Brackets[] | Brackets>("GET", "/fapi/v1/leverageBracket", { symbol }),
+        call<{ symbol: string; leverage?: string }[]>("GET", "/fapi/v2/positionRisk", { symbol }),
+        call<{ makerCommissionRate?: string; takerCommissionRate?: string }>("GET", "/fapi/v1/commissionRate", { symbol }),
+      ]);
+      const bracket = (Array.isArray(brackets) ? brackets : [brackets]).find((b) => b?.symbol === symbol);
+      const leverages = bracket?.brackets.map((b) => b.initialLeverage) ?? [];
+      return {
+        maxLeverage: leverages.length ? Math.max(...leverages) : undefined,
+        leverage: asFiniteNumber(risk.find((r) => r.symbol === symbol)?.leverage),
+        takerFee: asFiniteNumber(fees.takerCommissionRate),
+        makerFee: asFiniteNumber(fees.makerCommissionRate),
+      };
+    },
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/fapi/v1/order", { symbol, ...idParam(idPart) });

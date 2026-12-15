@@ -19,6 +19,20 @@ describe("Account cash", () => {
     expect(spot).toMatchObject({ cash: 250, cashCurrency: "USDC" });
   });
 
+  it("Hyperliquid: a unified account's perps trade against the spot USDC available after maintenance", () => {
+    const [perps] = hyperliquid.normalize({
+      address: ADDRESS,
+      abstraction: "unifiedAccount",
+      perps: { marginSummary: { accountValue: "0.6" }, withdrawable: "0.006", assetPositions: [] },
+      spot: {
+        balances: [{ coin: "USDC", token: 0, total: "999", hold: "0" }],
+        tokenToAvailableAfterMaintenance: [[0, "998.5"]],
+      },
+      fills: [],
+    });
+    expect(perps).toMatchObject({ cash: 998.5 });
+  });
+
   it("Hyperliquid: no withdrawable and no USDC leave cash out", () => {
     const [perps, spot] = hyperliquid.normalize({
       address: ADDRESS,

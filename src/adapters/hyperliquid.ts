@@ -22,7 +22,11 @@ type HlClearinghouseState = {
   withdrawable?: string;
   assetPositions?: { position?: { coin?: string; szi?: string; positionValue?: string; entryPx?: string } }[];
 };
-type HlSpotState = { balances?: { coin?: string; total?: string; hold?: string; entryNtl?: string }[] };
+type HlSpotState = {
+  balances?: { coin?: string; token?: number; total?: string; hold?: string; entryNtl?: string }[];
+  /** [token index, amount] pairs; token 0 is USDC. */
+  tokenToAvailableAfterMaintenance?: [number, string][];
+};
 type HlFill = {
   coin?: string;
   px?: string;
@@ -36,6 +40,8 @@ type HlFill = {
 export type HyperliquidRaw = {
   /** Lowercased 0x wallet address the states belong to. */
   address: string;
+  /** KVN fork: userAbstraction, e.g. "unifiedAccount", where perps margin comes from the spot balances. */
+  abstraction?: string;
   perps: HlClearinghouseState;
   spot: HlSpotState;
   fills: HlFill[];
@@ -105,7 +111,12 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
     });
   }
 
-  const perpsCash = asFiniteNumber(raw.perps.withdrawable);
+  // KVN fork: unified and portfolio-margin accounts trade perps against spot USDC, not the perps withdrawable.
+  const unified = raw.abstraction === "unifiedAccount" || raw.abstraction === "portfolioMargin";
+  const spotUsdcAvailable = raw.spot.tokenToAvailableAfterMaintenance?.find(([token]) => token === 0)?.[1];
+  const perpsCash = unified
+    ? (asFiniteNumber(spotUsdcAvailable) ?? spotCash)
+    : asFiniteNumber(raw.perps.withdrawable);
   const shortAddress = `${address.slice(0, 6)}…${address.slice(-4)}`;
   const accounts: Account[] = [
     {
@@ -150,13 +161,17 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
     return (await response.json()) as T;
   };
 
-  const [perps, spot, fills] = await Promise.all([
+  const [perps, spot, fills, abstraction] = await Promise.all([
     info<HlClearinghouseState>({ type: "clearinghouseState", user: address }),
     info<HlSpotState>({ type: "spotClearinghouseState", user: address }),
     info<HlFill[]>({ type: "userFills", user: address }),
+    // KVN fork: without the account mode, perps cash falls back to the withdrawable.
+    info<unknown>({ type: "userAbstraction", user: address }).catch(() => undefined),
   ]);
 
-  return { raw: { address, perps, spot, fills } };
+  return {
+    raw: { address, ...(typeof abstraction === "string" ? { abstraction } : {}), perps, spot, fills },
+  };
 };
 
 export const hyperliquid: BrokerAdapter<HyperliquidRaw> = {

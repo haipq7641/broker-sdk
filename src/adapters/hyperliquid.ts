@@ -125,6 +125,7 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
       currency: "USD",
       equity: asFiniteNumber(raw.perps.marginSummary?.accountValue) ?? 0,
       ...(perpsCash === undefined ? {} : { cash: perpsCash }),
+      ...(unified && spotPositions.length > 0 ? { cashSharedWith: `${address}-spot` } : {}),
       positions: perpsPositions,
       trades: parseHyperliquidFills(Array.isArray(raw.fills) ? raw.fills : []),
     },

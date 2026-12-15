@@ -82,6 +82,8 @@ export type Account = {
   cash?: number;
   /** KVN fork: the coin `cash` is held in (e.g. "USDT" on a spot account), when it is one coin rather than the account's margin pool. */
   cashCurrency?: string;
+  /** KVN fork: id of another account whose cash `cash` is (a unified Hyperliquid account's perps trade against its spot USDC), so a total counts it once. */
+  cashSharedWith?: string;
   /** Live vs paper/sandbox, when the broker distinguishes (e.g. Alpaca). */
   environment?: "live" | "paper";
   positions: Position[];

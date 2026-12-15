@@ -30,7 +30,7 @@ describe("Account cash", () => {
       },
       fills: [],
     });
-    expect(perps).toMatchObject({ cash: 998.5 });
+    expect(perps).toMatchObject({ cash: 998.5, cashSharedWith: `${ADDRESS}-spot` });
   });
 
   it("Hyperliquid: no withdrawable and no USDC leave cash out", () => {

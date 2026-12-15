@@ -8,6 +8,7 @@ import {
   updateLeverageAction,
   type HyperliquidOrderInput,
   type HyperliquidTif,
+  type HyperliquidTriggerInput,
 } from "./hyperliquid-signing.js";
 import {
   closedHyperliquidOrders,
@@ -118,6 +119,38 @@ export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): Hyp
   };
 };
 
+/**
+ * The reduce-only market TP and SL closing `entry`: opposite side, same size, limit 5% through the trigger.
+ * Throws when a trigger is on the wrong side of `reference` (the limit price, or the mid for a market order).
+ */
+export const toTriggerInputs = (
+  m: HyperliquidMarket,
+  entry: HyperliquidOrderInput,
+  reference: number,
+  { takeProfit, stopLoss }: { takeProfit?: number | undefined; stopLoss?: number | undefined },
+): HyperliquidTriggerInput[] => {
+  if (takeProfit === undefined && stopLoss === undefined) return [];
+  if (m.spot) throw new BrokerError("hyperliquid", "Take profit and stop loss are for perp orders only");
+  const long = entry.isBuy;
+  const side = long ? "a long" : "a short";
+  if (takeProfit !== undefined && !(long ? takeProfit > reference : takeProfit < reference))
+    throw new BrokerError("hyperliquid", `Take profit must be ${long ? "above" : "below"} the entry price for ${side}`);
+  if (stopLoss !== undefined && !(long ? stopLoss < reference : stopLoss > reference))
+    throw new BrokerError("hyperliquid", `Stop loss must be ${long ? "below" : "above"} the entry price for ${side}`);
+  const trigger = (px: number, tpsl: "tp" | "sl"): HyperliquidTriggerInput => ({
+    asset: entry.asset,
+    isBuy: !long,
+    price: roundPrice(px * (long ? 1 - SLIPPAGE : 1 + SLIPPAGE), m),
+    size: entry.size,
+    triggerPx: roundPrice(px, m),
+    tpsl,
+  });
+  return [
+    ...(takeProfit === undefined ? [] : [trigger(takeProfit, "tp")]),
+    ...(stopLoss === undefined ? [] : [trigger(stopLoss, "sl")]),
+  ];
+};
+
 export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notional"> & {
   /** Hyperliquid has no day or fok orders; "alo" is post-only. Defaults to gtc. */
   timeInForce?: TimeInForce | "alo";
@@ -127,6 +160,10 @@ export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notion
   reduceOnly?: boolean;
   /** Perp only: sets cross leverage on the coin before the order. */
   leverage?: number;
+  /** Perp only: a reduce-only market take profit at this trigger price, sent with the entry (normalTpsl). */
+  takeProfit?: number;
+  /** Perp only: a reduce-only market stop loss at this trigger price, sent with the entry (normalTpsl). */
+  stopLoss?: number;
 };
 
 export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo"> & {
@@ -182,7 +219,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
   const info = <T>(type: string, extra: object = {}) => post<T>("info", { type, ...extra });
   const markets = () => Promise.all([info<HyperliquidMeta>("meta"), info<HyperliquidSpotMeta>("spotMeta")]);
 
-  /** Signs and sends one action; returns its first status. */
+  /** Signs and sends one action; a refused first status is a rejection. Returns every status. */
   const send = async (action: object) => {
     const nonce = nextNonce();
     const reply = await post<ExchangeReply>("exchange", {
@@ -192,9 +229,10 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       vaultAddress: null,
     });
     if (reply.status !== "ok") throw new BrokerRejectedError("hyperliquid", String(reply.response));
-    const status = reply.response.data?.statuses[0];
+    const statuses = reply.response.data?.statuses ?? [];
+    const status = statuses[0];
     if (status && typeof status === "object" && "error" in status) throw new BrokerRejectedError("hyperliquid", status.error);
-    return status;
+    return statuses;
   };
 
   const unsupported = async (): Promise<never> =>
@@ -232,8 +270,9 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       tif,
       reduceOnly: request.reduceOnly ?? false,
     });
+    const triggers = toTriggerInputs(market, input, request.type === "market" ? mid! : request.limitPrice!, request);
     if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
-    return { market, input };
+    return { market, input, triggers };
   };
 
   return {
@@ -241,13 +280,17 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     environment: mode === "live" ? "live" : "sandbox",
     placeOrder: async (request) => {
       // KVN fork: nothing before the order action can place the order, so any failure there is a rejection.
-      const { market, input } = await prepareOrder(request).catch((e: unknown) => {
+      const { market, input, triggers } = await prepareOrder(request).catch((e: unknown) => {
         throw e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
       });
-      const status = await send(orderAction(input));
+      const [status, ...triggerStatuses] = await send(orderAction(input, triggers));
       if (!status || typeof status !== "object") return fail("Hyperliquid returned no order status");
       const filled = "filled" in status ? status.filled : undefined;
       const oid = filled ? filled.oid : "resting" in status ? status.resting.oid : fail("Hyperliquid returned no order id");
+      // The entry is in: a refused TP/SL must not read as a refused order.
+      const refused = triggerStatuses.find((s) => typeof s === "object" && "error" in s);
+      if (refused && typeof refused === "object" && "error" in refused)
+        fail(`Order ${market.coin}:${oid} was placed, but its take profit / stop loss was refused: ${refused.error}`);
       return {
         id: `${market.coin}:${oid}`,
         symbol: request.symbol,

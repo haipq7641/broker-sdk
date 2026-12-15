@@ -31,7 +31,18 @@ export const floatToWire = (x: number): string => {
   return s === "-0" ? "0" : s;
 };
 
-export const orderAction = (o: HyperliquidOrderInput) => ({
+/** A reduce-only market TP or SL attached to an entry (normalTpsl): `price` is the slippage limit once triggered. */
+export type HyperliquidTriggerInput = {
+  asset: number;
+  isBuy: boolean;
+  price: number;
+  size: number;
+  triggerPx: number;
+  tpsl: "tp" | "sl";
+};
+
+// Key order matters: msgpack hashes the action as built, like the official SDK's dicts.
+export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTriggerInput[] = []) => ({
   type: "order",
   orders: [
     {
@@ -40,10 +51,18 @@ export const orderAction = (o: HyperliquidOrderInput) => ({
       p: floatToWire(o.price),
       s: floatToWire(o.size),
       r: o.reduceOnly,
-      t: { limit: { tif: o.tif } },
+      t: { limit: { tif: o.tif } } as object,
     },
+    ...triggers.map((t) => ({
+      a: t.asset,
+      b: t.isBuy,
+      p: floatToWire(t.price),
+      s: floatToWire(t.size),
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx: floatToWire(t.triggerPx), tpsl: t.tpsl } },
+    })),
   ],
-  grouping: "na",
+  grouping: triggers.length ? "normalTpsl" : "na",
 });
 
 export const cancelAction = (asset: number, oid: number) => ({ type: "cancel", cancels: [{ a: asset, o: oid }] });

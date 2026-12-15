@@ -39,6 +39,7 @@ export { LiveTradingBlockedError, validateOrderRequest } from "./orders/types.js
 export { LIVE_TRADING_ACKNOWLEDGEMENT, normalizeAlpacaOrder } from "./orders/alpaca.js";
 export { normalizeTradierOrder } from "./orders/tradier.js";
 export { canWithdraw } from "./orders/binance.js";
+export { leverageBrackets, type LeverageBracket } from "./orders/binance-brackets.js";
 export type { BinanceFuturesOrderRequest } from "./orders/binance-futures.js";
 export type { Mode } from "./modes.js";
 export { assertLiveAcknowledged, type TradingModeOptions } from "./orders/mode.js";

@@ -1,0 +1,145 @@
+/*
+  KVN fork: Hyperliquid public reads (REST /info) and the WebSocket
+  subscription transport, so apps reach Hyperliquid only through the SDK.
+  Replies are Hyperliquid's raw JSON; parsing stays with the caller.
+*/
+import { hostFor, type Mode } from "./modes";
+
+/** Where to send: an explicit `host` wins over `mode` (absent mode means demo = testnet). */
+export type HyperliquidTarget = { mode?: Mode; host?: string; fetch?: typeof fetch };
+
+const hostOf = ({ mode, host }: HyperliquidTarget) => host ?? hostFor("hyperliquid", "api", mode);
+
+/** POST one request to Hyperliquid's /info; throws on a non-OK reply. */
+export async function hyperliquidInfo<T>(body: object, target: HyperliquidTarget = {}): Promise<T> {
+  const res = await (target.fetch ?? fetch)(`${hostOf(target)}/info`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Hyperliquid ${res.status}: ${await res.text()}`);
+  return res.json() as Promise<T>;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: exchange JSON
+type Raw = Record<string, any>;
+
+/** The named /info reads, bound to one target. */
+export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
+  const info = <T = Raw>(body: object) => hyperliquidInfo<T>(body, target);
+  return {
+    clearinghouseState: (user: string) => info({ type: "clearinghouseState", user }),
+    spotClearinghouseState: (user: string) => info({ type: "spotClearinghouseState", user }),
+    activeAssetData: (user: string, coin: string) => info({ type: "activeAssetData", user, coin }),
+    frontendOpenOrders: (user: string) => info<Raw[]>({ type: "frontendOpenOrders", user }),
+    userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
+    userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
+    extraAgents: (user: string) => info<{ address: string }[]>({ type: "extraAgents", user }),
+    allMids: () => info<Record<string, string>>({ type: "allMids" }),
+  };
+};
+
+/** One `candleSnapshot` row: open time `t`, close time `T`, prices and volume as strings. */
+export type HyperliquidCandle = { t: number; T: number; o: string; h: string; l: string; c: string; v: string } & Raw;
+
+/** Candles of `coin` opening in [from, to), paged forward until the range is covered or Hyperliquid has nothing more. */
+export async function hyperliquidCandles(coin: string, interval: string, from: number, to: number, target: HyperliquidTarget = {}): Promise<HyperliquidCandle[]> {
+  const out: HyperliquidCandle[] = [];
+  while (from < to) {
+    const rows = await hyperliquidInfo<HyperliquidCandle[]>({ type: "candleSnapshot", req: { coin, interval, startTime: from, endTime: to - 1 } }, target);
+    const last = rows.at(-1);
+    if (!last || last.t < from) break;
+    out.push(...rows);
+    from = last.T + 1;
+  }
+  return out;
+}
+
+export type HyperliquidStreamStatus = "connecting" | "subscribed" | "reconnecting";
+type Socket = Pick<WebSocket, "addEventListener" | "close" | "readyState" | "send">;
+type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch"> & {
+  /** Hyperliquid subscription objects, e.g. `{ type: "candle", coin, interval }`; sent on every (re)open. */
+  subscriptions: readonly object[];
+  signal: AbortSignal;
+  onStatus: (status: HyperliquidStreamStatus) => void;
+  onMessage: (message: unknown) => void;
+  connect?: (url: string) => Socket;
+};
+
+const PING_MS = 30_000; // the server drops a connection silent for 60 s
+const STALE_MS = 75_000;
+const MAX_BACKOFF_MS = 30_000;
+
+/** Hyperliquid's /ws: subscribes on open, pings every 30 s, drops a socket silent for 75 s, reconnects with 1 s..30 s backoff until `signal` aborts. */
+export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): void {
+  const { signal, subscriptions, onStatus, onMessage } = options;
+  if (signal.aborted) return;
+  const url = `${hostOf(options).replace(/^http/, "ws")}/ws`;
+  let socket: Socket | undefined;
+  let ping: ReturnType<typeof setInterval> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1_000;
+
+  function close() {
+    clearInterval(ping);
+    const previous = socket;
+    socket = undefined;
+    if (previous && previous.readyState < 2) previous.close();
+  }
+
+  function reconnect() {
+    close();
+    onStatus("reconnecting");
+    if (signal.aborted) return;
+    retry = setTimeout(open, delay);
+    delay = Math.min(delay * 2, MAX_BACKOFF_MS);
+  }
+
+  function open() {
+    if (signal.aborted) return;
+    let ws: Socket;
+    try {
+      ws = options.connect ? options.connect(url) : new WebSocket(url);
+    } catch {
+      reconnect();
+      return;
+    }
+    socket = ws;
+    let lastMessage = Date.now();
+    const lost = () => {
+      if (socket === ws) reconnect();
+    };
+    ws.addEventListener("open", () => {
+      if (socket !== ws) return;
+      delay = 1_000;
+      lastMessage = Date.now();
+      for (const subscription of subscriptions) ws.send(JSON.stringify({ method: "subscribe", subscription }));
+      ping = setInterval(() => {
+        // No message, not even a pong, for too long: the socket is dead without saying so.
+        if (Date.now() - lastMessage > STALE_MS) lost();
+        else ws.send('{"method":"ping"}');
+      }, PING_MS);
+      onStatus("subscribed");
+    });
+    ws.addEventListener("close", lost);
+    ws.addEventListener("error", lost);
+    ws.addEventListener("message", (event) => {
+      if (socket !== ws) return;
+      lastMessage = Date.now();
+      let data: unknown;
+      try {
+        data = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      onMessage(data);
+    });
+  }
+
+  signal.addEventListener("abort", () => {
+    clearTimeout(retry);
+    close();
+  }, { once: true });
+  onStatus("connecting");
+  open();
+}

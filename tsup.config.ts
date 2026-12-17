@@ -12,6 +12,7 @@ export default defineConfig({
     "dnse-trading": "src/dnse-trading.ts",
     "dnse-modify": "src/dnse-modify.ts",
     "dnse-events": "src/dnse-events.ts",
+    "hyperliquid-reads": "src/hyperliquid-reads.ts",
     fx: "src/fx.ts",
     "connect/index": "src/connect/index.tsx",
     "connect/core": "src/connect/core.ts",

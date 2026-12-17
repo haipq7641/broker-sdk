@@ -1,7 +1,7 @@
 import type { Order, OrderStatus } from "./types.js";
 
 /*
-  KVN fork: Hyperliquid order rows (openOrders, historicalOrders) as normalized
+  KVN fork: Hyperliquid order rows (frontendOpenOrders, historicalOrders) as normalized
   Orders. historicalOrders returns at most the 2000 most recent orders, one row
   per order with its latest status; `sz` is what is left unfilled.
 */
@@ -14,8 +14,17 @@ export type HyperliquidOrderRow = {
   origSz?: string;
   oid: number;
   timestamp?: number;
-  orderType?: string; // historicalOrders only: "Limit", "Market", "Stop Market", …
+  orderType?: string; // "Limit", "Market", "Stop Market", "Take Profit Limit", …
   tif?: string | null; // historicalOrders only: "Gtc", "Ioc", "Alo", "FrontendMarket"
+  cloid?: string | null;
+  reduceOnly?: boolean;
+  triggerPx?: string;
+};
+
+// A Position's TP and SL legs are trigger orders told apart by their order type.
+const triggerOf = (o: HyperliquidOrderRow): Order["trigger"] => {
+  const kind = /^Take Profit/.test(o.orderType ?? "") ? "tp" : /^Stop/.test(o.orderType ?? "") ? "sl" : undefined;
+  return kind && { kind, price: Number(o.triggerPx) };
 };
 
 export type HyperliquidHistoricalOrder = { order: HyperliquidOrderRow; status: string };
@@ -25,8 +34,10 @@ export const toHyperliquidOrder = (o: HyperliquidOrderRow, status?: OrderStatus)
   const filledQuantity = Math.round((quantity - Number(o.sz)) * 1e8) / 1e8;
   // The SDK sends market orders as IOC limits; their limitPx is only the slippage bound.
   const market = /market/i.test(o.orderType ?? "") || o.tif === "Ioc" || o.tif === "FrontendMarket";
+  const trigger = triggerOf(o);
   return {
     id: `${o.coin}:${o.oid}`,
+    ...(o.cloid ? { clientOrderId: o.cloid } : {}),
     symbol: o.coin,
     side: o.side === "B" ? "buy" : "sell",
     type: market ? "market" : "limit",
@@ -34,6 +45,8 @@ export const toHyperliquidOrder = (o: HyperliquidOrderRow, status?: OrderStatus)
     quantity,
     ...(market ? {} : { limitPrice: Number(o.limitPx) }),
     filledQuantity,
+    ...(o.reduceOnly !== undefined ? { reduceOnly: o.reduceOnly } : {}),
+    ...(trigger ? { trigger } : {}),
     ...(o.timestamp ? { submittedAt: new Date(o.timestamp).toISOString() } : {}),
   };
 };

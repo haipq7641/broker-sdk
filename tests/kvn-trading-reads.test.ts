@@ -21,7 +21,7 @@ describe("Hyperliquid open orders", () => {
   it("lists the main wallet's open orders from testnet with cancellable ids", async () => {
     const calls: Call[] = [];
     const fetch = stubInfo(calls, {
-      openOrders: [
+      frontendOpenOrders: [
         { coin: "BTC", side: "B", limitPx: "90000.0", sz: "0.002", oid: 42, timestamp: 1756339200000, origSz: "0.003" },
         { coin: "@7", side: "A", limitPx: "120000", sz: "0.5", oid: 43, timestamp: 1756339200000, origSz: "0.5" },
       ],
@@ -30,7 +30,7 @@ describe("Hyperliquid open orders", () => {
 
     const orders = await trading.listOrders();
 
-    expect(calls).toEqual([{ url: "https://api.hyperliquid-testnet.xyz/info", body: { type: "openOrders", user: ADDRESS } }]);
+    expect(calls).toEqual([{ url: "https://api.hyperliquid-testnet.xyz/info", body: { type: "frontendOpenOrders", user: ADDRESS } }]);
     expect(orders).toEqual([
       {
         id: "BTC:42", symbol: "BTC", side: "buy", type: "limit", status: "partially_filled",
@@ -40,6 +40,22 @@ describe("Hyperliquid open orders", () => {
         id: "@7:43", symbol: "@7", side: "sell", type: "limit", status: "open",
         quantity: 0.5, limitPrice: 120000, filledQuantity: 0, submittedAt: "2025-08-28T00:00:00.000Z",
       },
+    ]);
+  });
+
+  it("tells a Position's TP and SL legs apart and keeps cloid and reduce-only", async () => {
+    const fetch = stubInfo([], {
+      frontendOpenOrders: [
+        { coin: "BTC", side: "A", limitPx: "85000", sz: "0.01", origSz: "0.01", oid: 1, reduceOnly: true, orderType: "Stop Market", isTrigger: true, triggerPx: "90000" },
+        { coin: "BTC", side: "A", limitPx: "114000", sz: "0.01", origSz: "0.01", oid: 2, reduceOnly: true, orderType: "Take Profit Limit", isTrigger: true, triggerPx: "120000" },
+        { coin: "BTC", side: "B", limitPx: "80000", sz: "0.02", origSz: "0.02", oid: 3, cloid: "0xabc", reduceOnly: false, orderType: "Limit", isTrigger: false, triggerPx: "0.0" },
+      ],
+    });
+    const orders = await connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS }, fetch }).listOrders();
+    expect(orders.map((o) => [o.id, o.clientOrderId, o.reduceOnly, o.trigger])).toEqual([
+      ["BTC:1", undefined, true, { kind: "sl", price: 90000 }],
+      ["BTC:2", undefined, true, { kind: "tp", price: 120000 }],
+      ["BTC:3", "0xabc", false, undefined],
     ]);
   });
 

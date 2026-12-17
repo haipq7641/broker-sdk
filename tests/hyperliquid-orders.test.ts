@@ -5,7 +5,7 @@ import { BrokerError, BrokerRejectedError } from "../src/errors.js";
 import { listBrokers } from "../src/index.js";
 import { connectTrading, LIVE_TRADING_ACKNOWLEDGEMENT, LiveTradingBlockedError } from "../src/orders.js";
 import { resolveMarket, toOrderInput } from "../src/orders/hyperliquid.js";
-import { actionHash, orderAction, signL1Action } from "../src/orders/hyperliquid-signing.js";
+import { actionHash, addressOfPrivateKey, orderAction, signL1Action } from "../src/orders/hyperliquid-signing.js";
 
 // Vectors from hyperliquid-dex/hyperliquid-python-sdk tests/signing_test.py.
 const KEY = "0x0123456789012345678901234567890123456789012345678901234567890123";
@@ -309,5 +309,13 @@ describe("Hyperliquid credentials", () => {
       { key: "apiWalletKey", secret: true },
     ]);
     expect(requiredFields(broker).map((f) => f.key)).toEqual(["walletAddress"]);
+  });
+});
+
+describe("addressOfPrivateKey", () => {
+  it("derives the Ethereum address of a key, with or without 0x", () => {
+    // Private key 1: the well-known secp256k1 test key.
+    expect(addressOfPrivateKey(`0x${"0".repeat(63)}1`)).toBe("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
+    expect(addressOfPrivateKey(`${"0".repeat(63)}1`)).toBe("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
   });
 });

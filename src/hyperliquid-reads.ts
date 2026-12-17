@@ -1,25 +1,34 @@
 /*
-  KVN fork: Hyperliquid public reads (REST /info) and the WebSocket
-  subscription transport, so apps reach Hyperliquid only through the SDK.
-  Replies are Hyperliquid's raw JSON; parsing stays with the caller.
+  KVN fork: Hyperliquid public reads (REST /info), the WebSocket subscription
+  transport and the parsing of both (./hyperliquid-parse), so apps reach
+  Hyperliquid only through the SDK. Every POST to Hyperliquid, /info and
+  /exchange, goes through hyperliquidPost.
 */
+import { rejectResponse } from "./adapters/http";
 import { hostFor, type Mode } from "./modes";
 
-/** Where to send: an explicit `host` wins over `mode` (absent mode means demo = testnet). */
-export type HyperliquidTarget = { mode?: Mode; host?: string; fetch?: typeof fetch };
+export * from "./hyperliquid-parse";
 
-const hostOf = ({ mode, host }: HyperliquidTarget) => host ?? hostFor("hyperliquid", "api", mode);
+/** Which network to call (absent mode means demo = testnet) and the fetch to call it with. */
+export type HyperliquidTarget = { mode?: Mode | undefined; fetch?: typeof fetch | undefined };
 
-/** POST one request to Hyperliquid's /info; throws on a non-OK reply. */
-export async function hyperliquidInfo<T>(body: object, target: HyperliquidTarget = {}): Promise<T> {
-  const res = await (target.fetch ?? fetch)(`${hostOf(target)}/info`, {
+/** The REST host of `mode`; the WebSocket is its /ws. */
+export const hyperliquidHost = (mode?: Mode): string => hostFor("hyperliquid", "api", mode);
+const hostOf = ({ mode }: HyperliquidTarget) => hyperliquidHost(mode);
+
+/** POST one request to Hyperliquid's /info or /exchange; a non-OK reply throws BrokerAuthError or BrokerRequestError. */
+export async function hyperliquidPost<T>(path: "info" | "exchange", body: object, target: HyperliquidTarget = {}): Promise<T> {
+  const res = await (target.fetch ?? fetch)(`${hostOf(target)}/${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`Hyperliquid ${res.status}: ${await res.text()}`);
+  if (!res.ok) rejectResponse("hyperliquid", target.mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", res);
   return res.json() as Promise<T>;
 }
+
+/** POST one request to Hyperliquid's /info. */
+export const hyperliquidInfo = <T>(body: object, target: HyperliquidTarget = {}): Promise<T> => hyperliquidPost<T>("info", body, target);
 
 // biome-ignore lint/suspicious/noExplicitAny: exchange JSON
 type Raw = Record<string, any>;
@@ -31,7 +40,6 @@ export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
     clearinghouseState: (user: string) => info({ type: "clearinghouseState", user }),
     spotClearinghouseState: (user: string) => info({ type: "spotClearinghouseState", user }),
     activeAssetData: (user: string, coin: string) => info({ type: "activeAssetData", user, coin }),
-    frontendOpenOrders: (user: string) => info<Raw[]>({ type: "frontendOpenOrders", user }),
     userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
     userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
     extraAgents: (user: string) => info<{ address: string }[]>({ type: "extraAgents", user }),

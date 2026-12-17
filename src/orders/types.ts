@@ -55,6 +55,10 @@ export type Order = {
   submittedAt?: string;
   /** KVN fork: the order is live, but something sent with it was refused (a Hyperliquid TP/SL leg). */
   warning?: string;
+  /** KVN fork: set when the broker reports it (Hyperliquid). */
+  reduceOnly?: boolean;
+  /** KVN fork: a Position's take-profit or stop-loss leg and its trigger price (Hyperliquid). */
+  trigger?: { kind: "tp" | "sl"; price: number };
 };
 
 /**

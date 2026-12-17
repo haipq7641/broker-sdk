@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hyperliquidCandles, hyperliquidInfo, hyperliquidReads, subscribeHyperliquidStream } from "../src/hyperliquid-reads";
+import {
+  hyperliquidCandles,
+  hyperliquidInfo,
+  hyperliquidReads,
+  hyperliquidSubscriptions,
+  parseHyperliquidAccount,
+  parseHyperliquidAccountExtras,
+  parseHyperliquidAssetData,
+  parseHyperliquidMessage,
+  subscribeHyperliquidStream,
+  withAccountExtras,
+} from "../src/hyperliquid-reads";
+import { BrokerRequestError } from "../src/errors";
 
 type Call = { url: string; body: any };
 const fakeFetch = (calls: Call[], answer: (body: any) => unknown = () => ({}), status = 200) =>
@@ -10,34 +22,33 @@ const fakeFetch = (calls: Call[], answer: (body: any) => unknown = () => ({}), s
   }) as typeof fetch;
 
 describe("hyperliquidInfo", () => {
-  it("posts to the testnet on demo, the main host on live, and an explicit host over the mode", async () => {
+  it("posts to the testnet on demo and when no mode is given, the main host on live", async () => {
     const calls: Call[] = [];
     const fetch = fakeFetch(calls, () => ({ ok: 1 }));
     expect(await hyperliquidInfo({ type: "allMids" }, { mode: "demo", fetch })).toEqual({ ok: 1 });
     await hyperliquidInfo({ type: "allMids" }, { mode: "live", fetch });
-    await hyperliquidInfo({ type: "allMids" }, { mode: "demo", host: "https://example.test", fetch });
     await hyperliquidInfo({ type: "allMids" }, { fetch });
     expect(calls.map((c) => c.url)).toEqual([
       "https://api.hyperliquid-testnet.xyz/info",
       "https://api.hyperliquid.xyz/info",
-      "https://example.test/info",
       "https://api.hyperliquid-testnet.xyz/info",
     ]);
     expect(calls[0]!.body).toEqual({ type: "allMids" });
   });
 
-  it("throws the status and body on a non-OK reply", async () => {
+  it("a non-OK reply throws the SDK's BrokerRequestError with its status", async () => {
     const fetch = (() => Promise.resolve(new Response("bad user", { status: 422 }))) as unknown as typeof globalThis.fetch;
-    await expect(hyperliquidInfo({ type: "userRole" }, { fetch })).rejects.toThrow("Hyperliquid 422: bad user");
+    const error = await hyperliquidInfo({ type: "userRole" }, { fetch }).catch((e) => e);
+    expect(error).toBeInstanceOf(BrokerRequestError);
+    expect(error).toMatchObject({ status: 422, message: "Hyperliquid testnet rejected the request (422)" });
   });
 
   it("named reads send the Hyperliquid request bodies", async () => {
     const calls: Call[] = [];
-    const r = hyperliquidReads({ host: "https://h", fetch: fakeFetch(calls) });
+    const r = hyperliquidReads({ fetch: fakeFetch(calls) });
     await r.clearinghouseState("0xu");
     await r.spotClearinghouseState("0xu");
     await r.activeAssetData("0xu", "BTC");
-    await r.frontendOpenOrders("0xu");
     await r.userFillsByTime("0xu", 5);
     await r.userRole("0xu");
     await r.extraAgents("0xu");
@@ -46,7 +57,6 @@ describe("hyperliquidInfo", () => {
       { type: "clearinghouseState", user: "0xu" },
       { type: "spotClearinghouseState", user: "0xu" },
       { type: "activeAssetData", user: "0xu", coin: "BTC" },
-      { type: "frontendOpenOrders", user: "0xu" },
       { type: "userFillsByTime", user: "0xu", startTime: 5, aggregateByTime: false },
       { type: "userRole", user: "0xu" },
       { type: "extraAgents", user: "0xu" },
@@ -158,7 +168,7 @@ describe("subscribeHyperliquidStream", () => {
     expect(onMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("caps the backoff at 30 s and uses an explicit host", () => {
+  it("caps the backoff at 30 s and uses the mode's host", () => {
     vi.useFakeTimers();
     const abort = new AbortController();
     const delays: number[] = [];
@@ -172,10 +182,79 @@ describe("subscribeHyperliquidStream", () => {
       }, 0);
       return wire;
     });
-    subscribeHyperliquidStream({ host: "https://api.hyperliquid-testnet.xyz", subscriptions: [], signal: abort.signal, onStatus: () => {}, onMessage: () => {}, connect });
+    subscribeHyperliquidStream({ mode: "demo", subscriptions: [], signal: abort.signal, onStatus: () => {}, onMessage: () => {}, connect });
     vi.advanceTimersByTime(200_000);
     abort.abort();
     expect(connect).toHaveBeenCalledWith("wss://api.hyperliquid-testnet.xyz/ws");
     expect(delays.slice(1, 8)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+  });
+});
+
+describe("parsing", () => {
+  const coin = "BTC";
+
+  it("the five subscriptions use the main wallet address", () => {
+    expect(hyperliquidSubscriptions({ coin, interval: "15m", user: "0xmain" })).toEqual([
+      { type: "candle", coin, interval: "15m" },
+      { type: "activeAssetCtx", coin },
+      { type: "clearinghouseState", user: "0xmain" },
+      { type: "orderUpdates", user: "0xmain" },
+      { type: "userFills", user: "0xmain" },
+    ]);
+  });
+
+  it("stream messages become events of the Asset only", () => {
+    expect(parseHyperliquidMessage({ channel: "candle", data: { t: 1, T: 60000, s: "BTC", i: "1m", o: "1", c: "2", h: "3", l: "0.5", v: "10", n: 4 } }, coin)).toEqual([
+      { type: "candle", candle: { time: 1, open: 1, high: 3, low: 0.5, close: 2, volume: 10 } },
+    ]);
+    expect(parseHyperliquidMessage({ channel: "activeAssetCtx", data: { coin: "BTC", ctx: { markPx: "97123.5", funding: "0.0001" } } }, coin)).toEqual([{ type: "mark", price: 97123.5 }]);
+    const state = {
+      marginSummary: { accountValue: "1234.5" },
+      withdrawable: "1000",
+      assetPositions: [
+        { position: { coin: "ETH", szi: "1", entryPx: "3000", unrealizedPnl: "1", liquidationPx: null } },
+        { position: { coin: "BTC", szi: "-0.01", entryPx: "97000", unrealizedPnl: "-1.5", liquidationPx: "105000" } },
+      ],
+    };
+    expect(parseHyperliquidMessage({ channel: "clearinghouseState", data: { user: "0xmain", clearinghouseState: state } }, coin)).toEqual([
+      { type: "account", account: { equity: 1234.5, available: 1000, position: { size: -0.01, entryPrice: 97000, unrealizedPnl: -1.5, liquidationPrice: 105000 } } },
+    ]);
+    expect(
+      parseHyperliquidMessage(
+        { channel: "orderUpdates", data: [{ order: { coin: "BTC", side: "A", limitPx: "98000", sz: "0.01", oid: 7, cloid: "0xab" }, status: "open" }, { order: { coin: "ETH", side: "B", limitPx: "1", sz: "1", oid: 8 }, status: "open" }] },
+        coin,
+      ),
+    ).toEqual([{ type: "order", order: { coin: "BTC", oid: 7, cloid: "0xab", status: "open", side: "sell", price: 98000, size: 0.01 } }]);
+    const fill = { coin: "BTC", side: "B", px: "97000", sz: "0.01", oid: 7, time: 5, fee: "0.4", closedPnl: "0" };
+    expect(parseHyperliquidMessage({ channel: "userFills", data: { user: "0xmain", fills: [fill, { ...fill, coin: "ETH" }] } }, coin)).toEqual([
+      { type: "fill", fill: { coin: "BTC", side: "buy", price: 97000, size: 0.01, oid: 7, time: 5, fee: 0.4, closedPnl: 0 } },
+    ]);
+  });
+
+  it("the fills snapshot on subscribe, pongs and replies to subscribe make no events", () => {
+    expect(parseHyperliquidMessage({ channel: "userFills", data: { isSnapshot: true, user: "0xmain", fills: [{ coin: "BTC" }] } }, coin)).toEqual([]);
+    expect(parseHyperliquidMessage({ channel: "pong" }, coin)).toEqual([]);
+    expect(parseHyperliquidMessage({ channel: "subscriptionResponse", data: {} }, coin)).toEqual([]);
+  });
+
+  it("activeAssetData gives margin mode, leverage and Available to Trade per side", () => {
+    expect(parseHyperliquidAssetData({ coin: "BTC", leverage: { type: "isolated", value: 10, rawUsd: "-1" }, availableToTrade: ["120.5", "99"] })).toEqual({
+      mode: "isolated",
+      leverage: 10,
+      available: { buy: 120.5, sell: 99 },
+    });
+  });
+
+  it("a unified account's equity counts its spot USDC, and Available to Trade comes from activeAssetData", () => {
+    // Testnet 2026-12-17: the USDC sits in spot, so the perp state reads 0.
+    const perp = { marginSummary: { accountValue: "0.0" }, withdrawable: "0.0", assetPositions: [] };
+    const spot = { balances: [{ coin: "USDC", token: 0, total: "999.0", hold: "0.0" }] };
+    const assetData = { leverage: { type: "cross", value: 5 }, availableToTrade: ["998.9", "998.9"] };
+    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras(spot, assetData))).toEqual({ equity: 999, available: 998.9 });
+  });
+
+  it("a spot-less account keeps its perp equity", () => {
+    const perp = { marginSummary: { accountValue: "50" }, withdrawable: "40", assetPositions: [] };
+    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras({ balances: [] }, { availableToTrade: ["40", "40"] }))).toEqual({ equity: 50, available: 40 });
   });
 });

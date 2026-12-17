@@ -1,7 +1,7 @@
 import { MissingCredentialsError } from "../errors.js";
 import type { Account, Position, Trade } from "../schema.js";
-import { hostFor } from "../modes.js";
-import { asFiniteNumber, rejectResponse } from "./http.js";
+import { hyperliquidInfo } from "../hyperliquid-reads.js";
+import { asFiniteNumber } from "./http.js";
 import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
 
 /*
@@ -152,15 +152,7 @@ const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
   }
   const address = walletAddress.toLowerCase();
 
-  const info = async <T>(body: Record<string, string>): Promise<T> => {
-    const response = await ctx.fetch(`${hostFor("hyperliquid", "api", ctx.mode)}/info`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) rejectResponse("hyperliquid", "Hyperliquid", response);
-    return (await response.json()) as T;
-  };
+  const info = <T>(body: Record<string, string>) => hyperliquidInfo<T>(body, ctx);
 
   const [perps, spot, fills, abstraction] = await Promise.all([
     info<HlClearinghouseState>({ type: "clearinghouseState", user: address }),

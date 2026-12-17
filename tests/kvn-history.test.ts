@@ -56,7 +56,7 @@ describe("Hyperliquid closed orders", () => {
     coin: "BTC", side: "B", limitPx: "90000.0", sz, origSz: "0.003", oid, timestamp: 1756339200000,
   });
   const replies = {
-    openOrders: [order(1, "0.003")],
+    frontendOpenOrders: [order(1, "0.003")],
     historicalOrders: [
       { order: order(1, "0.003"), status: "open", statusTimestamp: 1756339200000 },
       { order: order(2, "0.0"), status: "filled", statusTimestamp: 1756339200000 },

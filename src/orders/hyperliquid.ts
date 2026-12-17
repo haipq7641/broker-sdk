@@ -1,6 +1,5 @@
-import { rejectResponse } from "../adapters/http.js";
+import { hyperliquidPost } from "../hyperliquid-reads.js";
 import { BrokerError, BrokerRejectedError, MissingCredentialsError } from "../errors.js";
-import { hostFor } from "../modes.js";
 import {
   cancelAction,
   orderAction,
@@ -213,21 +212,11 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
   if (!key) throw new MissingCredentialsError("hyperliquid", "Hyperliquid trading needs an API Wallet key");
   assertLiveAcknowledged("hyperliquid", options);
   const mode = options.mode ?? "demo";
-  const host = hostFor("hyperliquid", "api", mode);
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const fail = (message: string): never => {
     throw new BrokerError("hyperliquid", message);
   };
 
-  const post = async <T>(path: "info" | "exchange", body: object): Promise<T> => {
-    const response = await fetchImpl(`${host}/${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) rejectResponse("hyperliquid", mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", response);
-    return (await response.json()) as T;
-  };
+  const post = <T>(path: "info" | "exchange", body: object) => hyperliquidPost<T>(path, body, { mode, fetch: options.fetch });
   const info = <T>(type: string, extra: object = {}) => post<T>("info", { type, ...extra });
   const markets = () => Promise.all([info<HyperliquidMeta>("meta"), info<HyperliquidSpotMeta>("spotMeta")]);
 
@@ -257,7 +246,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     const user = options.credentials.walletAddress?.trim();
     if (!user) fail("Listing Hyperliquid orders needs the main wallet's walletAddress");
     const [open, history] = await Promise.all([
-      status === "closed" ? [] : info<HyperliquidOrderRow[]>("openOrders", { user }),
+      status === "closed" ? [] : info<HyperliquidOrderRow[]>("frontendOpenOrders", { user }),
       status === "open" ? [] : info<HyperliquidHistoricalOrder[]>("historicalOrders", { user }),
     ]);
     return [...open.map((o) => toHyperliquidOrder(o)), ...closedHyperliquidOrders(history)].slice(0, listOptions?.limit ?? 100);

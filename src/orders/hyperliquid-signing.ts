@@ -12,6 +12,10 @@ import type { Mode } from "../modes.js";
   and "b" on testnet (demo); the EIP-712 chainId is 1337 for both.
 */
 
+/** The Ethereum address of a secp256k1 private key: the last 20 bytes of keccak-256 of the uncompressed public key. */
+export const addressOfPrivateKey = (privateKey: string): string =>
+  `0x${bytesToHex(keccak_256(secp256k1.getPublicKey(hexToBytes(privateKey.replace(/^0x/, "")), false).slice(1)).slice(-20))}`;
+
 export type HyperliquidTif = "Gtc" | "Ioc" | "Alo";
 
 export type HyperliquidOrderInput = {

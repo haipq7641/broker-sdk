@@ -12,7 +12,9 @@ import {
 } from "./hyperliquid-signing.js";
 import {
   closedHyperliquidOrders,
+  orderStatusOf,
   toHyperliquidOrder,
+  type HyperliquidOrderStatus,
   type HyperliquidHistoricalOrder,
   type HyperliquidOrderRow,
 } from "./hyperliquid-history.js";
@@ -91,6 +93,7 @@ export type HyperliquidOrderForm = {
   mid?: number | undefined;
   tif: HyperliquidTif;
   reduceOnly: boolean;
+  cloid?: string | undefined;
 };
 
 const SLIPPAGE = 0.05;
@@ -116,6 +119,7 @@ export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): Hyp
     size,
     reduceOnly: !m.spot && f.reduceOnly,
     tif: f.type === "market" ? "Ioc" : f.tif,
+    ...(f.cloid === undefined ? {} : { cloid: f.cloid }),
   };
 };
 
@@ -160,8 +164,8 @@ export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notion
   marketType?: HyperliquidMarketType;
   /** Perp only; ignored on spot. */
   reduceOnly?: boolean;
-  /** Perp only: sets cross leverage on the coin before the order. */
-  leverage?: number;
+  /** Client order id for the entry: "0x" + 32 hex digits. orderStatus finds the order by it. */
+  cloid?: string;
   /** Perp only: a reduce-only market take profit at this trigger price, sent with the entry (normalTpsl). */
   takeProfit?: number;
   /** Perp only: a reduce-only market stop loss at this trigger price, sent with the entry (normalTpsl). */
@@ -169,7 +173,12 @@ export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notion
 };
 
 export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo"> & {
+  /** Never changes leverage or margin mode; call updateLeverage for that. */
   placeOrder: (request: HyperliquidOrderRequest) => Promise<Order>;
+  /** Perp only: sets the coin's margin mode (isCross false = isolated) and whole-number leverage. Any failure is a BrokerRejectedError. */
+  updateLeverage: (request: { symbol: string; leverage: number; isCross: boolean }) => Promise<void>;
+  /** An order's status by cloid ("0x" + 32 hex) or oid; needs the main wallet's walletAddress. */
+  orderStatus: (id: string | number) => Promise<{ status: HyperliquidOrderStatus; order?: Order }>;
   /** Fees and the position's leverage need the main wallet's walletAddress; without it they are undefined. */
   tradingInfo: (target: { symbol: string; marketType?: HyperliquidMarketType }) => Promise<TradingInfo>;
 };
@@ -192,6 +201,7 @@ type ExchangeReply =
   | { status: "err"; response: string }
   | { status: "ok"; response: { type: string; data?: { statuses: (ExchangeStatus | string)[] } } };
 
+const CLOID = /^0x[0-9a-fA-F]{32}$/;
 const TIFS: Partial<Record<string, HyperliquidTif>> = { gtc: "Gtc", ioc: "Ioc", alo: "Alo" };
 
 // Hyperliquid rejects a nonce it has already seen, so two actions in one millisecond must differ.
@@ -258,10 +268,8 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     validateOrderRequest("hyperliquid", rest, { notional: false });
     const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
     const [meta, spotMeta] = await markets();
+    if (request.cloid !== undefined && !CLOID.test(request.cloid)) fail(`A cloid is "0x" + 32 hex digits (got "${request.cloid}")`);
     const market = resolveMarket(request.symbol, request.marketType ?? "perp", meta, spotMeta);
-    if (request.leverage !== undefined && !market.spot && request.leverage > market.maxLeverage) {
-      fail(`Max leverage for ${request.symbol} is ${market.maxLeverage}x`);
-    }
     const mid = request.type === "market" ? Number((await info<Record<string, string>>("allMids"))[market.coin]) : undefined;
     const input = toOrderInput(market, {
       side: request.side,
@@ -271,9 +279,9 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       mid,
       tif,
       reduceOnly: request.reduceOnly ?? false,
+      cloid: request.cloid,
     });
     const triggers = toTriggerInputs(market, input, request.type === "market" ? mid : request.limitPrice, request);
-    if (request.leverage !== undefined && !market.spot) await send(updateLeverageAction(market.asset, request.leverage));
     return { market, input, triggers };
   };
 
@@ -308,6 +316,23 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
         submittedAt: new Date().toISOString(),
         ...(warning ? { warning } : {}),
       };
+    },
+    updateLeverage: async ({ symbol, leverage, isCross }) => {
+      try {
+        if (!Number.isInteger(leverage) || leverage < 1) fail(`Leverage must be a whole number of at least 1 (got ${leverage})`);
+        const [meta, spotMeta] = await markets();
+        const market = resolveMarket(symbol, "perp", meta, spotMeta);
+        if (leverage > market.maxLeverage) fail(`Max leverage for ${symbol} is ${market.maxLeverage}x`);
+        await send(updateLeverageAction(market.asset, leverage, isCross));
+      } catch (e) {
+        throw e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
+      }
+    },
+    orderStatus: async (id) => {
+      const user = options.credentials.walletAddress?.trim();
+      if (!user) fail("Order status needs the main wallet's walletAddress");
+      const reply = await info<{ status: string; order?: { order: HyperliquidOrderRow; status: string } }>("orderStatus", { user, oid: id });
+      return reply.order ? { status: orderStatusOf(reply.order.status), order: toHyperliquidOrder(reply.order.order) } : { status: "unknown" };
     },
     getOrder: unsupported,
     listOrders,

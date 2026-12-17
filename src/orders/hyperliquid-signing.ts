@@ -21,6 +21,8 @@ export type HyperliquidOrderInput = {
   size: number;
   reduceOnly: boolean;
   tif: HyperliquidTif;
+  /** Client order id: "0x" + 32 hex digits (128 bits). */
+  cloid?: string | undefined;
 };
 
 /** Same as the SDK's float_to_wire: at most 8 decimals, no trailing zeros. */
@@ -52,6 +54,7 @@ export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTrigg
       s: floatToWire(o.size),
       r: o.reduceOnly,
       t: { limit: { tif: o.tif } } as object,
+      ...(o.cloid === undefined ? {} : { c: o.cloid }),
     },
     ...triggers.map((t) => ({
       a: t.asset,
@@ -67,10 +70,10 @@ export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTrigg
 
 export const cancelAction = (asset: number, oid: number) => ({ type: "cancel", cancels: [{ a: asset, o: oid }] });
 
-export const updateLeverageAction = (asset: number, leverage: number) => ({
+export const updateLeverageAction = (asset: number, leverage: number, isCross: boolean) => ({
   type: "updateLeverage",
   asset,
-  isCross: true,
+  isCross,
   leverage,
 });
 

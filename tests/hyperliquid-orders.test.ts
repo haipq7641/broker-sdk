@@ -117,7 +117,7 @@ const ok = (statuses: unknown[]) => ({ status: "ok", response: { type: "order", 
 const API_KEY = `0x${"11".repeat(32)}`;
 
 describe("connectTrading hyperliquid", () => {
-  it("demo sends a perp market order to testnet, signed with source b, after setting leverage", async () => {
+  it("demo sends a perp market order to testnet, signed with source b", async () => {
     const calls: Call[] = [];
     const fetch = stubHyperliquid(calls, (action) =>
       action.type === "order" ? ok([{ filled: { oid: 42, totalSz: "0.001", avgPx: "100100" } }]) : { status: "ok", response: { type: "default" } },
@@ -125,12 +125,11 @@ describe("connectTrading hyperliquid", () => {
     const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch });
     expect(trading.environment).toBe("sandbox");
 
-    const order = await trading.placeOrder({ symbol: "BTC", side: "buy", type: "market", quantity: 0.001, leverage: 5 });
+    const order = await trading.placeOrder({ symbol: "BTC", side: "buy", type: "market", quantity: 0.001 });
 
     expect([...new Set(calls.map((c) => new URL(c.url).host))]).toEqual(["api.hyperliquid-testnet.xyz"]);
     const exchange = calls.filter((c) => c.url.endsWith("/exchange"));
     expect(exchange.map((c) => c.body.action)).toEqual([
-      { type: "updateLeverage", asset: 1, isCross: true, leverage: 5 },
       orderAction({ asset: 1, isBuy: true, price: 105000, size: 0.001, reduceOnly: false, tif: "Ioc" }),
     ]);
     for (const { body } of exchange) {
@@ -138,7 +137,6 @@ describe("connectTrading hyperliquid", () => {
       expect(body.signature).toEqual(signL1Action(API_KEY, body.action, body.nonce, "demo"));
       expect(body.signature).not.toEqual(signL1Action(API_KEY, body.action, body.nonce, "live"));
     }
-    expect(exchange[1]!.body.nonce).toBeGreaterThan(exchange[0]!.body.nonce);
     expect(order).toMatchObject({ id: "BTC:42", symbol: "BTC", side: "buy", type: "market", status: "filled", filledQuantity: 0.001, filledAvgPrice: 100100 });
   });
 
@@ -186,11 +184,10 @@ describe("connectTrading hyperliquid", () => {
     expect(err).not.toBeInstanceOf(BrokerRejectedError);
   });
 
-  it("rejects day/fok, leverage above the max, and a missing key before any order is sent", async () => {
+  it("rejects day/fok and a missing key before any order is sent", async () => {
     const calls: Call[] = [];
     const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => ok([])) });
     await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 1, limitPrice: 1, timeInForce: "day" })).rejects.toBeInstanceOf(BrokerRejectedError);
-    await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "market", quantity: 1, leverage: 41 })).rejects.toThrow("Max leverage for BTC is 40x");
     expect(calls.filter((c) => c.url.endsWith("/exchange"))).toEqual([]);
     expect(() => connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: "" } })).toThrow("API Wallet key");
   });
@@ -209,6 +206,98 @@ describe("connectTrading hyperliquid", () => {
     expect([...new Set(calls.map((c) => new URL(c.url).host))]).toEqual(["api.hyperliquid.xyz"]);
     const { body } = calls.at(-1)!;
     expect(body.signature).toEqual(signL1Action(API_KEY, body.action, body.nonce, "live"));
+  });
+});
+
+describe("Hyperliquid leverage, cloid and order status", () => {
+  const exchangeActions = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/exchange"));
+  const done = { status: "ok", response: { type: "default" } };
+
+  it("updateLeverage sets isolated or cross leverage on its own, signed like any action", async () => {
+    const calls: Call[] = [];
+    const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => done) });
+    await trading.updateLeverage({ symbol: "BTC", leverage: 3, isCross: false });
+    await trading.updateLeverage({ symbol: "SOL", leverage: 10, isCross: true });
+    const exchange = exchangeActions(calls);
+    expect(exchange.map((c) => c.body.action)).toEqual([
+      { type: "updateLeverage", asset: 1, isCross: false, leverage: 3 },
+      { type: "updateLeverage", asset: 0, isCross: true, leverage: 10 },
+    ]);
+    expect(exchange[1]!.body.nonce).toBeGreaterThan(exchange[0]!.body.nonce);
+    for (const { body } of exchange) expect(body.signature).toEqual(signL1Action(API_KEY, body.action, body.nonce, "demo"));
+  });
+
+  it("updateLeverage refuses a non-integer, below 1 or above the max, and a refusal is a BrokerRejectedError", async () => {
+    const calls: Call[] = [];
+    const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => done) });
+    await expect(trading.updateLeverage({ symbol: "BTC", leverage: 41, isCross: true })).rejects.toThrow("Max leverage for BTC is 40x");
+    await expect(trading.updateLeverage({ symbol: "BTC", leverage: 2.5, isCross: true })).rejects.toBeInstanceOf(BrokerRejectedError);
+    await expect(trading.updateLeverage({ symbol: "BTC", leverage: 0, isCross: true })).rejects.toThrow("whole number");
+    expect(exchangeActions(calls)).toEqual([]);
+
+    const refusing = connectTrading({
+      broker: "hyperliquid", credentials: { apiWalletKey: API_KEY },
+      fetch: stubHyperliquid([], () => ({ status: "err", response: "Cannot switch leverage type with open position." })),
+    });
+    const err = await refusing.updateLeverage({ symbol: "BTC", leverage: 3, isCross: false }).catch((e) => e);
+    expect(err).toBeInstanceOf(BrokerRejectedError);
+    expect(err.message).toBe("Cannot switch leverage type with open position.");
+  });
+
+  const CLOID = "0x0123456789abcdef0123456789abcdef";
+
+  it("orderAction puts a cloid on the entry only, after t like the official SDK", () => {
+    const entry = { asset: 1, isBuy: true, price: 100, size: 1, reduceOnly: false, tif: "Gtc" as const, cloid: CLOID };
+    const action = orderAction(entry, [{ asset: 1, isBuy: false, price: 90, size: 1, triggerPx: 95, tpsl: "sl" }]);
+    expect(Object.keys(action.orders[0]!)).toEqual(["a", "b", "p", "s", "r", "t", "c"]);
+    expect(action.orders[0]).toMatchObject({ c: CLOID });
+    expect(action.orders[1]).not.toHaveProperty("c");
+    // The Python SDK's order_wire with a cloid: `c` (Cloid.to_raw()) last.
+    expect(orderAction(entry)).toEqual({
+      type: "order", orders: [{ a: 1, b: true, p: "100", s: "1", r: false, t: { limit: { tif: "Gtc" } }, c: CLOID }], grouping: "na",
+    });
+  });
+
+  it("placeOrder sends the cloid with the entry, and refuses a malformed one before sending", async () => {
+    const calls: Call[] = [];
+    const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => ok([{ resting: { oid: 5 } }, "waitingForFill"])) });
+    await trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 0.001, limitPrice: 90000, cloid: CLOID, stopLoss: 85000 });
+    const { body } = exchangeActions(calls).at(-1)!;
+    expect(body.action.orders[0].c).toBe(CLOID);
+    expect(body.action.orders[1]).not.toHaveProperty("c");
+    expect(body.signature).toEqual(signL1Action(API_KEY, body.action, body.nonce, "demo"));
+
+    calls.length = 0;
+    for (const cloid of ["0x123", "0123456789abcdef0123456789abcdef", `0x${"g".repeat(32)}`]) {
+      await expect(trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 0.001, limitPrice: 90000, cloid })).rejects.toThrow("cloid");
+    }
+    expect(exchangeActions(calls)).toEqual([]);
+  });
+
+  it("orderStatus reads a cloid's status from the main wallet as open, filled, cancelled, rejected or unknown", async () => {
+    const row = { coin: "BTC", side: "B", limitPx: "90000", sz: "0.0", origSz: "0.001", oid: 5, timestamp: 1, tif: "Gtc", orderType: "Limit", cloid: CLOID };
+    const cases: [unknown, string][] = [
+      [{ status: "order", order: { order: { ...row, sz: "0.001" }, status: "open" } }, "open"],
+      [{ status: "order", order: { order: row, status: "filled" } }, "filled"],
+      [{ status: "order", order: { order: row, status: "marginCanceled" } }, "cancelled"],
+      [{ status: "order", order: { order: row, status: "perpMarginRejected" } }, "rejected"],
+      [{ status: "unknownOid" }, "unknown"],
+    ];
+    for (const [answer, status] of cases) {
+      const calls: Call[] = [];
+      const fetch = ((url: string | URL, init?: RequestInit) => {
+        calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return Promise.resolve(new Response(JSON.stringify(answer), { status: 200 }));
+      }) as typeof globalThis.fetch;
+      const trading = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: "0xmain" }, fetch });
+      const result = await trading.orderStatus(CLOID);
+      expect(result.status).toBe(status);
+      expect(calls[0]!.body).toEqual({ type: "orderStatus", user: "0xmain", oid: CLOID });
+      if (status === "unknown") expect(result.order).toBeUndefined();
+      else expect(result.order).toMatchObject({ id: "BTC:5", symbol: "BTC", side: "buy", quantity: 0.001 });
+    }
+    const noWallet = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid([], () => done) });
+    await expect(noWallet.orderStatus(CLOID)).rejects.toThrow("walletAddress");
   });
 });
 

@@ -46,6 +46,16 @@ const closedStatus = (status: string): OrderStatus =>
         // shortcut: "triggered" and unknown terminal states read as expired; map them if KVN shows them apart.
         : "expired";
 
+export type HyperliquidOrderStatus = "open" | "filled" | "cancelled" | "rejected" | "unknown";
+
+/** orderStatus's answer in five words; a "triggered" TP/SL is now a working market order, so open. */
+export const orderStatusOf = (status: string): HyperliquidOrderStatus =>
+  status === "open" || status === "triggered" ? "open"
+    : status === "filled" ? "filled"
+      : /rejected$/i.test(status) ? "rejected"
+        : /cancel/i.test(status) ? "cancelled"
+          : "unknown";
+
 /** The closed orders among historicalOrders rows, most recent first as Hyperliquid sends them. */
 export const closedHyperliquidOrders = (rows: HyperliquidHistoricalOrder[]): Order[] =>
   rows.filter((r) => r.status !== "open").map((r) => toHyperliquidOrder(r.order, closedStatus(r.status)));

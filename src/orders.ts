@@ -44,6 +44,7 @@ export type { BinanceFuturesOrderRequest } from "./orders/binance-futures.js";
 export type { Mode } from "./modes.js";
 export { assertLiveAcknowledged, type TradingModeOptions } from "./orders/mode.js";
 export * from "./orders/hyperliquid.js";
+export type { HyperliquidOrderStatus } from "./orders/hyperliquid-history.js";
 export * from "./orders/hyperliquid-signing.js";
 
 export type TradingConnectOptions =
@@ -64,7 +65,7 @@ export type TradingConnectOptions =
  *   fapi.binance.com in live) and takes `BinanceFuturesOrderRequest`.
  * - `hyperliquid`: an API Wallet key; `mode` "demo" (default) trades on
  *   testnet, "live" on mainnet and requires `acknowledgeLiveTrading`. Takes
- *   perp/spot, reduce-only, leverage and alo (see HyperliquidOrderRequest).
+ *   perp/spot, reduce-only, cloid and alo (see HyperliquidOrderRequest); updateLeverage and orderStatus.
  * - `tradier`: sandbox only — the connection is pinned to the sandbox host,
  *   so live orders are impossible by construction.
  */

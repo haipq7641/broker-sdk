@@ -14,6 +14,8 @@ export type HyperliquidBar = { time: number; open: number; high: number; low: nu
 export type HyperliquidPosition = { size: number; entryPrice: number; unrealizedPnl: number; liquidationPrice: number | null };
 export type HyperliquidAccount = {
   equity: number;
+  /** Unrealized PnL of every perp position, not only the Asset's. */
+  unrealizedPnl: number;
   /** Available to Trade: the cash a new order can use. */
   available: number;
   /** The Asset's Position, absent when flat. */
@@ -23,8 +25,11 @@ export type HyperliquidFill = { coin: string; side: HyperliquidSide; price: numb
 export type HyperliquidOrderUpdate = { coin: string; oid: number; cloid?: string; status: string; side: HyperliquidSide; price: number; size: number };
 /** `activeAssetData`: the Asset's margin mode and leverage, and Available to Trade per side (USDC margin, isolated-correct). */
 export type HyperliquidAssetData = { mode: HyperliquidMarginMode; leverage: number; available: { buy: number; sell: number } };
-/** What the perp state misses: USDC held in spot (all of it on a unified account) and the Asset's Available to Trade. */
-export type HyperliquidAccountExtras = { spotUsdc: number; available: number };
+/**
+ * What the perp state misses: USDC held in spot and the Asset's Available to Trade. `unified`: a unified or
+ * portfolio-margin account (userAbstraction), whose spot USDC already holds the perp margin.
+ */
+export type HyperliquidAccountExtras = { unified: boolean; spotUsdc: number; available: number };
 export type HyperliquidStreamEvent =
   | { type: "candle"; candle: HyperliquidBar } // the forming candle as the stream last saw it
   | { type: "mark"; price: number }
@@ -48,9 +53,11 @@ export const parseHyperliquidBar = (k: Raw): HyperliquidBar => ({ time: k.t, ope
 
 /** `clearinghouseState` (perps) to equity, withdrawable and the Position of `coin`. */
 export function parseHyperliquidAccount(state: Raw, coin: string): HyperliquidAccount {
-  const p = (state.assetPositions as Raw[] | undefined)?.find((a) => a.position?.coin === coin)?.position;
+  const positions = ((state.assetPositions as Raw[] | undefined) ?? []).map((a) => a.position ?? {});
+  const p = positions.find((position) => position.coin === coin);
   return {
     equity: Number(state.marginSummary?.accountValue ?? 0),
+    unrealizedPnl: positions.reduce((sum, position) => sum + Number(position.unrealizedPnl ?? 0), 0),
     available: Number(state.withdrawable ?? 0),
     ...(p && Number(p.szi) !== 0 && {
       position: { size: Number(p.szi), entryPrice: Number(p.entryPx), unrealizedPnl: Number(p.unrealizedPnl), liquidationPrice: p.liquidationPx == null ? null : Number(p.liquidationPx) },
@@ -65,14 +72,25 @@ export const parseHyperliquidAssetData = (d: Raw): HyperliquidAssetData => ({
   available: { buy: Number(d.availableToTrade?.[0] ?? 0), sell: Number(d.availableToTrade?.[1] ?? 0) },
 });
 
-/** `spotClearinghouseState` and `activeAssetData` to what the perp state misses. */
-export const parseHyperliquidAccountExtras = (spot: Raw, assetData: Raw): HyperliquidAccountExtras => ({
+/**
+ * `spotClearinghouseState`, `activeAssetData` and `userAbstraction` to what the perp state misses. Available is the
+ * smaller side: the larger one also counts closing the open Position.
+ */
+export const parseHyperliquidAccountExtras = (spot: Raw, assetData: Raw, abstraction?: unknown): HyperliquidAccountExtras => ({
+  unified: abstraction === "unifiedAccount" || abstraction === "portfolioMargin",
   spotUsdc: Number((spot.balances as Raw[] | undefined)?.find((b) => b.coin === "USDC")?.total ?? 0),
-  available: Math.max(...Object.values(parseHyperliquidAssetData(assetData).available)),
+  available: Math.min(...Object.values(parseHyperliquidAssetData(assetData).available)),
 });
 
-/** The perp account with spot USDC added to equity and the Asset's Available to Trade. */
-export const withAccountExtras = (a: HyperliquidAccount, x: HyperliquidAccountExtras): HyperliquidAccount => ({ ...a, equity: a.equity + x.spotUsdc, available: x.available });
+/**
+ * The perp account with spot USDC and the Asset's Available to Trade. A standard account keeps perp and spot apart, so
+ * equity is both; on a unified account the perp margin sits inside spot USDC (as its hold), so only the PnL is added.
+ */
+export const withAccountExtras = (a: HyperliquidAccount, x: HyperliquidAccountExtras): HyperliquidAccount => ({
+  ...a,
+  equity: (x.unified ? a.unrealizedPnl : a.equity) + x.spotUsdc,
+  available: x.available,
+});
 
 /** One `userFills` / `userFillsByTime` row. */
 export const parseHyperliquidFill = (f: Raw): HyperliquidFill => ({

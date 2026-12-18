@@ -182,7 +182,8 @@ export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" 
   tradingInfo: (target: { symbol: string; marketType?: HyperliquidMarketType }) => Promise<TradingInfo>;
 };
 
-type ClearinghouseState = { assetPositions: { position: { coin: string; leverage?: { value: number } } }[] };
+// The coin's leverage setting, reported with or without a position.
+type ActiveAssetData = { leverage?: { type?: string; value?: number } };
 type UserFees = { userCrossRate?: string; userAddRate?: string; userSpotCrossRate?: string; userSpotAddRate?: string };
 
 export type HyperliquidTradingOptions = TradingModeOptions & {
@@ -327,15 +328,16 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     listOrders,
     tradingInfo: async ({ symbol, marketType = "perp" }) => {
       const user = options.credentials.walletAddress?.trim();
-      const [[meta, spotMeta], state, fees] = await Promise.all([
-        markets(),
-        user && marketType === "perp" ? info<ClearinghouseState>("clearinghouseState", { user }) : undefined,
+      const market = resolveMarket(symbol, marketType, ...(await markets()));
+      const [asset, fees] = await Promise.all([
+        user && !market.spot ? info<ActiveAssetData>("activeAssetData", { user, coin: market.coin }) : undefined,
         user ? info<UserFees>("userFees", { user }) : undefined,
       ]);
-      const market = resolveMarket(symbol, marketType, meta, spotMeta);
+      const mode = asset?.leverage?.type;
       return {
         maxLeverage: market.spot ? undefined : market.maxLeverage,
-        leverage: state?.assetPositions.find((p) => p.position.coin === market.coin)?.position.leverage?.value,
+        leverage: asset?.leverage?.value,
+        ...(mode === "cross" || mode === "isolated" ? { marginMode: mode } : {}),
         takerFee: asFiniteNumber(market.spot ? fees?.userSpotCrossRate : fees?.userCrossRate),
         makerFee: asFiniteNumber(market.spot ? fees?.userSpotAddRate : fees?.userAddRate),
       };

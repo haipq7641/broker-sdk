@@ -217,7 +217,7 @@ describe("parsing", () => {
       ],
     };
     expect(parseHyperliquidMessage({ channel: "clearinghouseState", data: { user: "0xmain", clearinghouseState: state } }, coin)).toEqual([
-      { type: "account", account: { equity: 1234.5, available: 1000, position: { size: -0.01, entryPrice: 97000, unrealizedPnl: -1.5, liquidationPrice: 105000 } } },
+      { type: "account", account: { equity: 1234.5, unrealizedPnl: -0.5, available: 1000, position: { size: -0.01, entryPrice: 97000, unrealizedPnl: -1.5, liquidationPrice: 105000 } } },
     ]);
     expect(
       parseHyperliquidMessage(
@@ -245,16 +245,32 @@ describe("parsing", () => {
     });
   });
 
-  it("a unified account's equity counts its spot USDC, and Available to Trade comes from activeAssetData", () => {
+  it("a flat unified account's equity is its spot USDC, and Available to Trade comes from activeAssetData", () => {
     // Testnet 2026-12-17: the USDC sits in spot, so the perp state reads 0.
     const perp = { marginSummary: { accountValue: "0.0" }, withdrawable: "0.0", assetPositions: [] };
     const spot = { balances: [{ coin: "USDC", token: 0, total: "999.0", hold: "0.0" }] };
     const assetData = { leverage: { type: "cross", value: 5 }, availableToTrade: ["998.9", "998.9"] };
-    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras(spot, assetData))).toEqual({ equity: 999, available: 998.9 });
+    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras(spot, assetData, "unifiedAccount"))).toEqual({ equity: 999, unrealizedPnl: 0, available: 998.9 });
   });
 
-  it("a spot-less account keeps its perp equity", () => {
+  it("a unified account with a Position counts its margin once: spot USDC holds it, the perp side adds only the PnL", () => {
+    // Testnet 2026-12-18, 0.002 BTC isolated 10x: the margin is both spot's hold and the perp accountValue.
+    const perp = {
+      marginSummary: { accountValue: "9.029548", totalMarginUsed: "9.029548" },
+      withdrawable: "0.0",
+      assetPositions: [{ position: { coin: "BTC", szi: "0.002", entryPx: "45393.5", unrealizedPnl: "-0.08278", liquidationPx: "41350.1", marginUsed: "9.029548" } }],
+    };
+    const spot = { balances: [{ coin: "USDC", token: 0, total: "902.219136", hold: "9.029548" }] };
+    // Available to Trade: buy is the free cash, sell also counts closing the long.
+    const assetData = { leverage: { type: "isolated", value: 10 }, availableToTrade: ["893.1", "911.2"] };
+    const account = withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras(spot, assetData, "unifiedAccount"));
+    expect(account.equity).toBeCloseTo(902.136356, 6);
+    expect(account.available).toBe(893.1);
+  });
+
+  it("a standard account keeps perp and spot apart, so its equity is both", () => {
     const perp = { marginSummary: { accountValue: "50" }, withdrawable: "40", assetPositions: [] };
-    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras({ balances: [] }, { availableToTrade: ["40", "40"] }))).toEqual({ equity: 50, available: 40 });
+    const spot = { balances: [{ coin: "USDC", total: "10" }] };
+    expect(withAccountExtras(parseHyperliquidAccount(perp, coin), parseHyperliquidAccountExtras(spot, { availableToTrade: ["40", "40"] }, "default"))).toEqual({ equity: 60, unrealizedPnl: 0, available: 40 });
   });
 });

@@ -70,6 +70,8 @@ export type TradingInfo = {
   maxLeverage?: number | undefined;
   /** The account's current leverage on the market; undefined when the broker reports none. */
   leverage?: number | undefined;
+  /** KVN fork: the account's margin mode on the market (Hyperliquid perps). */
+  marginMode?: "cross" | "isolated" | undefined;
   takerFee?: number | undefined;
   makerFee?: number | undefined;
 };

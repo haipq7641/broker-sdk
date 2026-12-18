@@ -20,29 +20,31 @@ const HL_REPLIES = {
     tokens: [{ name: "USDC", szDecimals: 8, index: 0 }, { name: "UETH", szDecimals: 4, index: 5 }],
     universe: [{ name: "@9", tokens: [5, 0], index: 9 }],
   },
-  clearinghouseState: {
-    assetPositions: [{ type: "oneWay", position: { coin: "BTC", szi: "0.01", leverage: { type: "cross", value: 20 } } }],
-  },
+  // Shape seen on testnet: the coin's setting, with or without a position.
+  activeAssetData: { user: ADDRESS, coin: "BTC", leverage: { type: "isolated", value: 20, rawUsd: "0.0" }, markPx: "45345.0" },
   userFees: { userCrossRate: "0.00045", userAddRate: "0.00015", userSpotCrossRate: "0.0007", userSpotAddRate: "0.0004" },
 };
 
 describe("Hyperliquid trading info", () => {
-  it("reads a perp's max leverage, the position's leverage and perp fee rates", async () => {
+  it("reads a perp's max leverage, the coin's leverage and margin mode, and perp fee rates", async () => {
     const calls: unknown[] = [];
     const trading = connectTrading({
       broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS }, fetch: hyperliquidInfo(calls, HL_REPLIES),
     });
-    expect(await trading.tradingInfo({ symbol: "BTC" })).toEqual({ maxLeverage: 40, leverage: 20, takerFee: 0.00045, makerFee: 0.00015 });
-    expect(calls).toContainEqual({ type: "clearinghouseState", user: ADDRESS });
+    expect(await trading.tradingInfo({ symbol: "BTC" })).toEqual({ maxLeverage: 40, leverage: 20, marginMode: "isolated", takerFee: 0.00045, makerFee: 0.00015 });
+    expect(calls).toContainEqual({ type: "activeAssetData", user: ADDRESS, coin: "BTC" });
     expect(calls).toContainEqual({ type: "userFees", user: ADDRESS });
   });
 
-  it("leaves leverage undefined without a position, and on spot reports only spot fees", async () => {
+  it("leaves leverage and margin mode undefined when the coin reports none, and on spot reports only spot fees", async () => {
+    const calls: { type: string }[] = [];
     const trading = connectTrading({
-      broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS }, fetch: hyperliquidInfo([], HL_REPLIES),
+      broker: "hyperliquid", credentials: { apiWalletKey: API_KEY, walletAddress: ADDRESS },
+      fetch: hyperliquidInfo(calls, { ...HL_REPLIES, activeAssetData: {} }),
     });
     expect(await trading.tradingInfo({ symbol: "ETH" })).toEqual({ maxLeverage: 25, takerFee: 0.00045, makerFee: 0.00015 });
     expect(await trading.tradingInfo({ symbol: "UETH/USDC", marketType: "spot" })).toEqual({ takerFee: 0.0007, makerFee: 0.0004 });
+    expect(calls.filter((c) => c.type === "activeAssetData")).toHaveLength(1);
   });
 
   it("without the main wallet address, gives only the max leverage", async () => {

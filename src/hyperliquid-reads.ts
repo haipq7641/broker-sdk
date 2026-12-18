@@ -41,6 +41,7 @@ export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
     spotClearinghouseState: (user: string) => info({ type: "spotClearinghouseState", user }),
     activeAssetData: (user: string, coin: string) => info({ type: "activeAssetData", user, coin }),
     userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
+    userAbstraction: (user: string) => info<unknown>({ type: "userAbstraction", user }),
     userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
     extraAgents: (user: string) => info<{ address: string }[]>({ type: "extraAgents", user }),
     allMids: () => info<Record<string, string>>({ type: "allMids" }),

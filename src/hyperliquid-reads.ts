@@ -9,19 +9,23 @@ import { hostFor, type Mode } from "./modes";
 
 export * from "./hyperliquid-parse";
 
-/** Which network to call (absent mode means demo = testnet) and the fetch to call it with. */
-export type HyperliquidTarget = { mode?: Mode | undefined; fetch?: typeof fetch | undefined };
+/** How long a request may go unanswered: a dead keep-alive socket otherwise hangs it for minutes. */
+export const HYPERLIQUID_TIMEOUT_MS = 15_000;
+
+/** Which network to call (absent mode means demo = testnet), the fetch to call it with and its deadline (default HYPERLIQUID_TIMEOUT_MS). */
+export type HyperliquidTarget = { mode?: Mode | undefined; fetch?: typeof fetch | undefined; timeoutMs?: number | undefined };
 
 /** The REST host of `mode`; the WebSocket is its /ws. */
 export const hyperliquidHost = (mode?: Mode): string => hostFor("hyperliquid", "api", mode);
 const hostOf = ({ mode }: HyperliquidTarget) => hyperliquidHost(mode);
 
-/** POST one request to Hyperliquid's /info or /exchange; a non-OK reply throws BrokerAuthError or BrokerRequestError. */
+/** POST one request to Hyperliquid's /info or /exchange; a non-OK reply throws BrokerAuthError or BrokerRequestError, no answer by the deadline a TimeoutError. */
 export async function hyperliquidPost<T>(path: "info" | "exchange", body: object, target: HyperliquidTarget = {}): Promise<T> {
   const res = await (target.fetch ?? fetch)(`${hostOf(target)}/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(target.timeoutMs ?? HYPERLIQUID_TIMEOUT_MS),
   });
   if (!res.ok) rejectResponse("hyperliquid", target.mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", res);
   return res.json() as Promise<T>;
@@ -43,7 +47,8 @@ export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
     userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
     userAbstraction: (user: string) => info<unknown>({ type: "userAbstraction", user }),
     userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
-    extraAgents: (user: string) => info<{ address: string }[]>({ type: "extraAgents", user }),
+    /** The API Wallets `user` approved; each signs until `validUntil` (ms). */
+    extraAgents: (user: string) => info<{ name: string; address: string; validUntil: number }[]>({ type: "extraAgents", user }),
     allMids: () => info<Record<string, string>>({ type: "allMids" }),
   };
 };
@@ -66,12 +71,14 @@ export async function hyperliquidCandles(coin: string, interval: string, from: n
 
 export type HyperliquidStreamStatus = "connecting" | "subscribed" | "reconnecting";
 type Socket = Pick<WebSocket, "addEventListener" | "close" | "readyState" | "send">;
-type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch"> & {
+type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch" | "timeoutMs"> & {
   /** Hyperliquid subscription objects, e.g. `{ type: "candle", coin, interval }`; sent on every (re)open. */
   subscriptions: readonly object[];
   signal: AbortSignal;
   onStatus: (status: HyperliquidStreamStatus) => void;
   onMessage: (message: unknown) => void;
+  /** A message that is not JSON, or whose `onMessage` throws, with its raw text: it is skipped and the stream goes on. */
+  onError?: (error: unknown, message: unknown) => void;
   connect?: (url: string) => Socket;
 };
 
@@ -79,7 +86,10 @@ const PING_MS = 30_000; // the server drops a connection silent for 60 s
 const STALE_MS = 75_000;
 const MAX_BACKOFF_MS = 30_000;
 
-/** Hyperliquid's /ws: subscribes on open, pings every 30 s, drops a socket silent for 75 s, reconnects with 1 s..30 s backoff until `signal` aborts. */
+/**
+ * Hyperliquid's /ws: subscribes on open, pings every 30 s, drops a socket silent for 75 s, reconnects with 1 s..30 s backoff until
+ * `signal` aborts. The backoff goes back to 1 s only after a connection stayed up 75 s.
+ */
 export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): void {
   const { signal, subscriptions, onStatus, onMessage } = options;
   if (signal.aborted) return;
@@ -115,13 +125,16 @@ export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): v
     }
     socket = ws;
     let lastMessage = Date.now();
+    let openedAt = Number.POSITIVE_INFINITY;
     const lost = () => {
-      if (socket === ws) reconnect();
+      if (socket !== ws) return;
+      // A server that accepts and then closes at once must not be retried every second.
+      if (Date.now() - openedAt >= STALE_MS) delay = 1_000;
+      reconnect();
     };
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
-      delay = 1_000;
-      lastMessage = Date.now();
+      openedAt = lastMessage = Date.now();
       for (const subscription of subscriptions) ws.send(JSON.stringify({ method: "subscribe", subscription }));
       ping = setInterval(() => {
         // No message, not even a pong, for too long: the socket is dead without saying so.
@@ -135,13 +148,12 @@ export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): v
     ws.addEventListener("message", (event) => {
       if (socket !== ws) return;
       lastMessage = Date.now();
-      let data: unknown;
+      // A throw out of a socket listener ends a Bun process: one bad message must not stop the stream or its process.
       try {
-        data = JSON.parse(String(event.data));
-      } catch {
-        return;
+        onMessage(JSON.parse(String(event.data)));
+      } catch (error) {
+        options.onError?.(error, event.data);
       }
-      onMessage(data);
     });
   }
 

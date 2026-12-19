@@ -88,6 +88,16 @@ describe("Hyperliquid markets and rounding", () => {
     });
   });
 
+  it.each([
+    [101234.4, 101234], // from 100000 up, any whole number: 5 significant figures would give 101230
+    [101234.6, 101235],
+    [99999.7, 100000], // rounding up across 100000 still gives a whole number
+    [97123.45, 97123], // 5 significant figures
+    [12.3456, 12.3], // at most 6 − szDecimals 5 = 1 decimal
+  ])("rounds a BTC perp price %d to %d", (price, out) => {
+    expect(toOrderInput(btcPerp, { side: "buy", type: "limit", size: 1, price, tif: "Gtc", reduceOnly: false }).price).toBe(out);
+  });
+
   it("makes a market order an IOC limit 5% through the mid; spot is never reduce-only", () => {
     expect(
       toOrderInput(btcSpot, { side: "sell", type: "market", size: 0.5, mid: 100000, tif: "Gtc", reduceOnly: true }),
@@ -150,8 +160,8 @@ describe("connectTrading hyperliquid", () => {
     const order = await trading.placeOrder({
       symbol: "BTC", marketType: "spot", side: "sell", type: "limit", quantity: 0.5, limitPrice: 123456.7, timeInForce: "alo",
     });
-    expect(order).toMatchObject({ id: "@7:43", status: "open", quantity: 0.5, limitPrice: 123460, filledQuantity: 0 });
-    expect(calls.at(-1)!.body.action.orders[0]).toMatchObject({ a: 10007, b: false, p: "123460", r: false, t: { limit: { tif: "Alo" } } });
+    expect(order).toMatchObject({ id: "@7:43", status: "open", quantity: 0.5, limitPrice: 123457, filledQuantity: 0 });
+    expect(calls.at(-1)!.body.action.orders[0]).toMatchObject({ a: 10007, b: false, p: "123457", r: false, t: { limit: { tif: "Alo" } } });
 
     await trading.cancelOrder(order.id);
     expect(calls.at(-1)!.body.action).toEqual({ type: "cancel", cancels: [{ a: 10007, o: 43 }] });

@@ -77,6 +77,8 @@ type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch" | "timeoutMs"> &
   signal: AbortSignal;
   onStatus: (status: HyperliquidStreamStatus) => void;
   onMessage: (message: unknown) => void;
+  /** A message that is not JSON, or whose `onMessage` throws, with its raw text: it is skipped and the stream goes on. */
+  onError?: (error: unknown, message: unknown) => void;
   connect?: (url: string) => Socket;
 };
 
@@ -140,13 +142,12 @@ export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): v
     ws.addEventListener("message", (event) => {
       if (socket !== ws) return;
       lastMessage = Date.now();
-      let data: unknown;
+      // A throw out of a socket listener ends a Bun process: one bad message must not stop the stream or its process.
       try {
-        data = JSON.parse(String(event.data));
-      } catch {
-        return;
+        onMessage(JSON.parse(String(event.data)));
+      } catch (error) {
+        options.onError?.(error, event.data);
       }
-      onMessage(data);
     });
   }
 

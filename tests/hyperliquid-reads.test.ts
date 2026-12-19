@@ -198,6 +198,29 @@ describe("subscribeHyperliquidStream", () => {
     expect(connect).toHaveBeenCalledWith("wss://api.hyperliquid-testnet.xyz/ws");
     expect(delays.slice(1, 8)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
   });
+
+  it("a message whose handler throws leaves the stream running: the message goes to onError, the next one is read", () => {
+    const abort = new AbortController();
+    const wire = new Wire();
+    const onStatus = vi.fn();
+    const onError = vi.fn();
+    const boom = new TypeError("d.fills is undefined");
+    const onMessage = vi.fn((message: unknown) => {
+      if ((message as { channel: string }).channel === "userFills") throw boom;
+    });
+    subscribeHyperliquidStream({ mode: "demo", subscriptions: [], signal: abort.signal, onStatus, onMessage, onError, connect: () => wire });
+    wire.open();
+    wire.receive({ channel: "userFills", data: { user: "0xu" } });
+    wire.dispatchEvent(new MessageEvent("message", { data: "not json" }));
+    wire.receive({ channel: "candle", data: { s: "BTC" } });
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenNthCalledWith(1, boom, '{"channel":"userFills","data":{"user":"0xu"}}');
+    expect(onError).toHaveBeenNthCalledWith(2, expect.any(SyntaxError), "not json");
+    expect(onMessage).toHaveBeenLastCalledWith({ channel: "candle", data: { s: "BTC" } });
+    expect(onStatus).toHaveBeenLastCalledWith("subscribed");
+    expect(wire.close).not.toHaveBeenCalled();
+    abort.abort();
+  });
 });
 
 describe("parsing", () => {

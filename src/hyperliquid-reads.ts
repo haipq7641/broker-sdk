@@ -47,7 +47,8 @@ export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
     userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
     userAbstraction: (user: string) => info<unknown>({ type: "userAbstraction", user }),
     userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
-    extraAgents: (user: string) => info<{ address: string }[]>({ type: "extraAgents", user }),
+    /** The API Wallets `user` approved; each signs until `validUntil` (ms). */
+    extraAgents: (user: string) => info<{ name: string; address: string; validUntil: number }[]>({ type: "extraAgents", user }),
     allMids: () => info<Record<string, string>>({ type: "allMids" }),
   };
 };

@@ -86,7 +86,10 @@ const PING_MS = 30_000; // the server drops a connection silent for 60 s
 const STALE_MS = 75_000;
 const MAX_BACKOFF_MS = 30_000;
 
-/** Hyperliquid's /ws: subscribes on open, pings every 30 s, drops a socket silent for 75 s, reconnects with 1 s..30 s backoff until `signal` aborts. */
+/**
+ * Hyperliquid's /ws: subscribes on open, pings every 30 s, drops a socket silent for 75 s, reconnects with 1 s..30 s backoff until
+ * `signal` aborts. The backoff goes back to 1 s only after a connection stayed up 75 s.
+ */
 export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): void {
   const { signal, subscriptions, onStatus, onMessage } = options;
   if (signal.aborted) return;
@@ -122,13 +125,16 @@ export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): v
     }
     socket = ws;
     let lastMessage = Date.now();
+    let openedAt = Number.POSITIVE_INFINITY;
     const lost = () => {
-      if (socket === ws) reconnect();
+      if (socket !== ws) return;
+      // A server that accepts and then closes at once must not be retried every second.
+      if (Date.now() - openedAt >= STALE_MS) delay = 1_000;
+      reconnect();
     };
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
-      delay = 1_000;
-      lastMessage = Date.now();
+      openedAt = lastMessage = Date.now();
       for (const subscription of subscriptions) ws.send(JSON.stringify({ method: "subscribe", subscription }));
       ping = setInterval(() => {
         // No message, not even a pong, for too long: the socket is dead without saying so.

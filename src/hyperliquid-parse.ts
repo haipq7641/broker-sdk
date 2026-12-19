@@ -35,7 +35,8 @@ export type HyperliquidStreamEvent =
   | { type: "mark"; price: number }
   | { type: "account"; account: HyperliquidAccount } // perp state only: add the extras with withAccountExtras
   | { type: "order"; order: HyperliquidOrderUpdate }
-  | { type: "fill"; fill: HyperliquidFill };
+  | { type: "fill"; fill: HyperliquidFill }
+  | { type: "error"; message: string }; // the `error` channel's text, e.g. too many connections or users per IP
 
 const side = (s: string): HyperliquidSide => (s === "B" ? "buy" : "sell");
 
@@ -104,10 +105,12 @@ export const parseHyperliquidFill = (f: Raw): HyperliquidFill => ({
   closedPnl: Number(f.closedPnl),
 });
 
-/** One stream message to the events it carries for `coin` only; snapshots and other channels carry none. */
+/** One stream message to the events it carries for `coin` only, and an `error` channel message to an error event; snapshots and other channels carry none. */
 export function parseHyperliquidMessage(msg: Raw, coin: string): HyperliquidStreamEvent[] {
   const d = msg.data;
   switch (msg.channel) {
+    case "error":
+      return [{ type: "error", message: typeof d === "string" ? d : JSON.stringify(d) }];
     case "candle":
       return d.s === coin ? [{ type: "candle", candle: parseHyperliquidBar(d) }] : [];
     case "activeAssetCtx":

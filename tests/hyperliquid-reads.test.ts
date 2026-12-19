@@ -163,9 +163,11 @@ describe("subscribeHyperliquidStream", () => {
     expect(connect).toHaveBeenCalledTimes(2);
     vi.advanceTimersByTime(1);
     expect(connect).toHaveBeenCalledTimes(3);
-    third.open(); // an open resets the backoff
+    third.open(); // an open alone does not reset the backoff
     third.drop();
-    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(3_999);
+    expect(connect).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(1);
     expect(connect).toHaveBeenCalledTimes(4);
     first.receive({ channel: "late" });
     expect(onMessage).toHaveBeenCalledTimes(1);
@@ -197,6 +199,30 @@ describe("subscribeHyperliquidStream", () => {
     abort.abort();
     expect(connect).toHaveBeenCalledWith("wss://api.hyperliquid-testnet.xyz/ws");
     expect(delays.slice(1, 8)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+  });
+
+  it("a server that accepts then closes at once is retried at 1, 2, 4 s and on up to 30 s; a connection that stayed up 75 s resets the delay to 1 s", () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const delays: number[] = [];
+    let last = Date.now();
+    const connect = vi.fn(() => {
+      delays.push(Date.now() - last);
+      const wire = new Wire();
+      const stay = connect.mock.calls.length === 8 ? 75_000 : 0; // the 8th socket stays up 75 s
+      setTimeout(() => {
+        wire.open();
+        setTimeout(() => {
+          last = Date.now();
+          wire.drop();
+        }, stay);
+      }, 0);
+      return wire;
+    });
+    subscribeHyperliquidStream({ mode: "demo", subscriptions: [], signal: abort.signal, onStatus: () => {}, onMessage: () => {}, connect });
+    vi.advanceTimersByTime(200_000);
+    abort.abort();
+    expect(delays.slice(1)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 1_000, 2_000, 4_000, 8_000, 16_000]);
   });
 
   it("a message whose handler throws leaves the stream running: the message goes to onError, the next one is read", () => {
@@ -268,6 +294,11 @@ describe("parsing", () => {
     expect(parseHyperliquidMessage({ channel: "userFills", data: { isSnapshot: true, user: "0xmain", fills: [{ coin: "BTC" }] } }, coin)).toEqual([]);
     expect(parseHyperliquidMessage({ channel: "pong" }, coin)).toEqual([]);
     expect(parseHyperliquidMessage({ channel: "subscriptionResponse", data: {} }, coin)).toEqual([]);
+  });
+
+  it("an error channel message is an error event with Hyperliquid's text", () => {
+    expect(parseHyperliquidMessage({ channel: "error", data: "Too many connections" }, coin)).toEqual([{ type: "error", message: "Too many connections" }]);
+    expect(parseHyperliquidMessage({ channel: "error", data: { reason: "x" } }, coin)).toEqual([{ type: "error", message: '{"reason":"x"}' }]);
   });
 
   it("activeAssetData gives margin mode, leverage and Available to Trade per side", () => {

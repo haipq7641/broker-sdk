@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hyperliquidCandles,
   hyperliquidInfo,
+  hyperliquidPost,
   hyperliquidReads,
   hyperliquidSubscriptions,
   parseHyperliquidAccount,
@@ -62,6 +63,15 @@ describe("hyperliquidInfo", () => {
       { type: "extraAgents", user: "0xu" },
       { type: "allMids" },
     ]);
+  });
+
+  it("a request with no answer rejects at the deadline, on /info and /exchange", async () => {
+    // Never answers, but stops at its signal as fetch does.
+    const silent = ((_url: string | URL, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)))) as typeof fetch;
+    for (const path of ["info", "exchange"] as const) {
+      await expect(hyperliquidPost(path, {}, { fetch: silent, timeoutMs: 10 })).rejects.toMatchObject({ name: "TimeoutError" });
+    }
   });
 });
 

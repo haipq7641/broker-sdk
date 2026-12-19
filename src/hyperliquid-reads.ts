@@ -9,19 +9,23 @@ import { hostFor, type Mode } from "./modes";
 
 export * from "./hyperliquid-parse";
 
-/** Which network to call (absent mode means demo = testnet) and the fetch to call it with. */
-export type HyperliquidTarget = { mode?: Mode | undefined; fetch?: typeof fetch | undefined };
+/** How long a request may go unanswered: a dead keep-alive socket otherwise hangs it for minutes. */
+export const HYPERLIQUID_TIMEOUT_MS = 15_000;
+
+/** Which network to call (absent mode means demo = testnet), the fetch to call it with and its deadline (default HYPERLIQUID_TIMEOUT_MS). */
+export type HyperliquidTarget = { mode?: Mode | undefined; fetch?: typeof fetch | undefined; timeoutMs?: number | undefined };
 
 /** The REST host of `mode`; the WebSocket is its /ws. */
 export const hyperliquidHost = (mode?: Mode): string => hostFor("hyperliquid", "api", mode);
 const hostOf = ({ mode }: HyperliquidTarget) => hyperliquidHost(mode);
 
-/** POST one request to Hyperliquid's /info or /exchange; a non-OK reply throws BrokerAuthError or BrokerRequestError. */
+/** POST one request to Hyperliquid's /info or /exchange; a non-OK reply throws BrokerAuthError or BrokerRequestError, no answer by the deadline a TimeoutError. */
 export async function hyperliquidPost<T>(path: "info" | "exchange", body: object, target: HyperliquidTarget = {}): Promise<T> {
   const res = await (target.fetch ?? fetch)(`${hostOf(target)}/${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(target.timeoutMs ?? HYPERLIQUID_TIMEOUT_MS),
   });
   if (!res.ok) rejectResponse("hyperliquid", target.mode === "live" ? "Hyperliquid" : "Hyperliquid testnet", res);
   return res.json() as Promise<T>;
@@ -66,7 +70,7 @@ export async function hyperliquidCandles(coin: string, interval: string, from: n
 
 export type HyperliquidStreamStatus = "connecting" | "subscribed" | "reconnecting";
 type Socket = Pick<WebSocket, "addEventListener" | "close" | "readyState" | "send">;
-type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch"> & {
+type HyperliquidStreamOptions = Omit<HyperliquidTarget, "fetch" | "timeoutMs"> & {
   /** Hyperliquid subscription objects, e.g. `{ type: "candle", coin, interval }`; sent on every (re)open. */
   subscriptions: readonly object[];
   signal: AbortSignal;

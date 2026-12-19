@@ -16,11 +16,11 @@ const spotMeta = {
 };
 
 type Call = { url: string; body: any };
-const stub = (calls: Call[], exchange: (action: any) => unknown) =>
+const stub = (calls: Call[], exchange: (action: any) => unknown, mid = "100000") =>
   ((url: string | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
     calls.push({ url: String(url), body });
-    const info: Record<string, unknown> = { meta, spotMeta, allMids: { BTC: "100000", "@7": "100000" } };
+    const info: Record<string, unknown> = { meta, spotMeta, allMids: { BTC: mid, "@7": "100000" } };
     const json = String(url).endsWith("/info") ? info[body.type] : exchange(body.action);
     return Promise.resolve(new Response(JSON.stringify(json), { status: 200 }));
   }) as typeof fetch;
@@ -66,6 +66,28 @@ describe("Hyperliquid TP/SL", () => {
         orders: [
           { a: 0, b: false, p: "95000", s: "0.01", r: false, t: { limit: { tif: "Ioc" } } },
           { a: 0, b: true, p: "110250", s: "0.01", r: true, t: { trigger: { isMarket: true, triggerPx: "105000", tpsl: "sl" } } },
+        ],
+        grouping: "normalTpsl",
+      },
+    ]);
+  });
+
+  it("from 100000 up, the market order's limit, the triggers and their limits go out as whole dollars", async () => {
+    const calls: Call[] = [];
+    const fetch = stub(calls, () => ok([{ resting: { oid: 5 } }]), "101234");
+    await connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch })
+      .placeOrder({ symbol: "BTC", side: "buy", type: "market", quantity: 0.01, takeProfit: 108653.3, stopLoss: 100567.8 });
+    // 5 significant figures would send 106300, 108650, 103220 and 100570.
+    expect(exchangeActions(calls)).toEqual([
+      {
+        type: "order",
+        orders: [
+          // 101234 x 1.05 = 106295.7
+          { a: 0, b: true, p: "106296", s: "0.01", r: false, t: { limit: { tif: "Ioc" } } },
+          // 108653.3 x 0.95 = 103220.6
+          { a: 0, b: false, p: "103221", s: "0.01", r: true, t: { trigger: { isMarket: true, triggerPx: "108653", tpsl: "tp" } } },
+          // 100567.8 x 0.95 = 95539.4: below 100000, still 5 significant figures
+          { a: 0, b: false, p: "95539", s: "0.01", r: true, t: { trigger: { isMarket: true, triggerPx: "100568", tpsl: "sl" } } },
         ],
         grouping: "normalTpsl",
       },

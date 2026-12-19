@@ -97,11 +97,12 @@ export type HyperliquidOrderForm = {
 
 const SLIPPAGE = 0.05;
 
-/** Hyperliquid prices: 5 significant figures, at most (6 perp | 8 spot) − szDecimals decimals. */
+/** Hyperliquid prices: 5 significant figures, at most (6 perp | 8 spot) − szDecimals decimals; any integer is valid too. */
 export const maxPriceDecimals = (spot: boolean, szDecimals: number): number => (spot ? 8 : 6) - szDecimals;
 
+// KVN fork: from 100000 up, 5 significant figures would drop whole dollars that an integer price keeps.
 const roundPrice = (px: number, m: HyperliquidMarket) =>
-  Number(Number(px.toPrecision(5)).toFixed(maxPriceDecimals(m.spot, m.szDecimals)));
+  px >= 100_000 ? Math.round(px) : Number(Number(px.toPrecision(5)).toFixed(maxPriceDecimals(m.spot, m.szDecimals)));
 
 export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): HyperliquidOrderInput => {
   const isBuy = f.side === "buy";

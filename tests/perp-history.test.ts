@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { perpHistory } from "../src/hyperliquid-reads";
+import { perpHistory, positionGap } from "../src/hyperliquid-reads";
 
 const fill = {
   coin: "ETH",
@@ -47,4 +47,8 @@ test("inclusive window distinguishes exhaustion from stalled pagination", async 
   expect(await perpHistory("wallet", 10, fixture([fill]), 4)).toMatchObject({ startTime: 4, exhausted: true });
   expect(await perpHistory("wallet", 10, fixture(Array(2000).fill(fill)), 4)).toMatchObject({ exhausted: false });
   await expect(perpHistory("wallet", 10, fixture([fill]), 5)).rejects.toThrow();
+});
+test("inventory checks support archives larger than one broker window", async () => {
+  const { fills } = await perpHistory("wallet", 10, fixture([fill]));
+  expect(positionGap(Array(100000).fill(fills[0]))).toBe(true);
 });

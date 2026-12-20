@@ -242,7 +242,10 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
 }
 
 export function positionGap(fills: PerpExecution[]) {
-  const scale = Math.max(0, ...fills.flatMap((f) => [f.quantity, f.startPosition].map((x) => x.split(".")[1]?.length ?? 0)));
+  let scale = 0;
+  for (const f of fills) {
+    scale = Math.max(scale, f.quantity.split(".")[1]?.length ?? 0, f.startPosition.split(".")[1]?.length ?? 0);
+  }
   function units(value: string) {
     const [whole, fraction = ""] = value.split(".");
     return BigInt(whole + fraction.padEnd(scale, "0"));

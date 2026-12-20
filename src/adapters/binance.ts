@@ -1,9 +1,9 @@
 import { createHmac } from "node:crypto";
 
-import { BrokerRequestError, MissingCredentialsError } from "../errors.js";
+import { BrokerAuthError, BrokerRequestError, MissingCredentialsError } from "../errors.js";
 import type { Account, Position, Trade } from "../schema.js";
 import { asFiniteNumber, rejectResponse } from "./http.js";
-import { hostFor } from "../modes.js";
+import { hostFor, type Mode } from "../modes.js";
 import type { BrokerAdapter, Credentials, FetchContext } from "./types.js";
 
 /*
@@ -40,6 +40,8 @@ type BinanceFuturesPosition = {
   /** `BOTH` in one-way mode; `LONG` or `SHORT` in hedge mode. */
   positionSide?: string;
   positionAmt?: string;
+  /** KVN fork: when the position last changed (epoch ms). */
+  updateTime?: number;
   entryPrice?: string;
   notional?: string;
 };
@@ -55,6 +57,8 @@ type BinanceFuturesTrade = {
   qty?: string;
   commission?: string;
   commissionAsset?: string;
+  /** KVN fork: P&L the fill realized, before fees. */
+  realizedPnl?: string;
   time?: number;
 };
 
@@ -327,25 +331,93 @@ const fetchBnbHours = async (ctx: FetchContext, trades: BinanceFuturesTrade[]): 
   return opens;
 };
 
+type List = <T>(path: string, params?: Record<string, string>) => Promise<T[]>;
+
+/** Signed USDⓈ-M reads. A symbol Binance no longer lists (-1121) reads as empty and is added to `unlisted`. */
+const futuresClient = (ctx: FetchContext, apiKey: string, apiSecret: string, unlisted = new Set<string>()) => {
+  const call = (path: string, params?: Record<string, string>) =>
+    throttledFetch(ctx, () => `${hostFor("binance", "futures", ctx.mode)}${path}?${signedQuery(apiSecret, params)}`, {
+      headers: { "X-MBX-APIKEY": apiKey },
+    });
+  const list: List = async <T>(path: string, params?: Record<string, string>): Promise<T[]> => {
+    const response = await call(path, params);
+    if (!response.ok) {
+      if (response.status === 400 && (await errorCode(response)) === -1121) {
+        if (params?.symbol) unlisted.add(params.symbol);
+        return [];
+      }
+      rejectBinance("Binance futures", response);
+    }
+    return (await response.json()) as T[];
+  };
+  return { call, list };
+};
+
+/**
+ * Every row in [from, to]. A full page may be cut short, so its window is
+ * halved and fetched again; a full page within one millisecond is passed
+ * to `pageOn`, the only way left to read further, or reported to `cut`.
+ */
+const walk = async <T>(
+  list: List,
+  path: string,
+  params: Record<string, string>,
+  from: number,
+  to: number,
+  cut: () => void,
+  pageOn?: (full: T[], end: number) => Promise<T[]>,
+): Promise<T[]> => {
+  const rows: T[] = [];
+  const page = async (start: number, end: number): Promise<void> => {
+    const batch = await list<T>(path, {
+      ...params,
+      startTime: String(start),
+      endTime: String(end),
+      limit: String(PAGE_LIMIT),
+    });
+    if (batch.length === PAGE_LIMIT && end > start) {
+      const middle = start + Math.floor((end - start) / 2);
+      await page(start, middle);
+      await page(middle + 1, end);
+      return;
+    }
+    for (const row of batch) rows.push(row);
+    if (batch.length === PAGE_LIMIT) {
+      if (pageOn) for (const row of await pageOn(batch, end)) rows.push(row);
+      else cut();
+    }
+  };
+  for (let start = from; start <= to; start += WINDOW_MS + 1) await page(start, Math.min(to, start + WINDOW_MS));
+  return rows;
+};
+
+/** Fills after a full page, by ID (which cannot be combined with a time window), up to `end`. IDs that stop rising are reported to `cut`. */
+const fillsAfter = (list: List, symbol: string, cut: () => void) => async (full: BinanceFuturesTrade[], end: number) => {
+  const more: BinanceFuturesTrade[] = [];
+  for (let last = full; last.length === PAGE_LIMIT; ) {
+    const fromId = Math.max(...last.map((row) => row.id ?? 0)) + 1;
+    const next = await list<BinanceFuturesTrade>("/fapi/v1/userTrades", {
+      symbol,
+      fromId: String(fromId),
+      limit: String(PAGE_LIMIT),
+    });
+    if (next.some((row) => typeof row.id !== "number" || row.id < fromId)) {
+      cut();
+      break;
+    }
+    last = next.filter((row) => typeof row.time === "number" && row.time <= end);
+    for (const row of last) more.push(row);
+    if (last.length < next.length) break;
+  }
+  return more;
+};
+
 const fetchFutures = async (
   ctx: FetchContext,
   apiKey: string,
   apiSecret: string,
 ): Promise<BinanceRaw["futures"]> => {
-  const call = (path: string, params?: Record<string, string>) =>
-    throttledFetch(ctx, () => `${hostFor("binance", "futures", ctx.mode)}${path}?${signedQuery(apiSecret, params)}`, {
-      headers: { "X-MBX-APIKEY": apiKey },
-    });
-  const list = async <T>(path: string, params?: Record<string, string>): Promise<T[]> => {
-    const response = await call(path, params);
-    if (!response.ok) {
-      // A symbol from the income history that Binance no longer lists (-1121) has no readable fills.
-      if (response.status === 400 && (await errorCode(response)) === -1121) return [];
-      rejectBinance("Binance futures", response);
-    }
-    return (await response.json()) as T[];
-  };
-
+  const { call, list } = futuresClient(ctx, apiKey, apiSecret);
   const accountResponse = await call("/fapi/v3/account");
   if (!accountResponse.ok) {
     if (await futuresUnavailable(accountResponse)) return undefined;
@@ -357,74 +429,190 @@ const fetchFutures = async (
   const now = Date.now();
   const since = ctx.historySince === undefined ? Number.NaN : Date.parse(ctx.historySince);
   const floor = Math.max(now - FUTURES_LOOKBACK_MS, Number.isFinite(since) ? since : 0);
-
-  /**
-   * Every row in [from, to]. A full page may be cut short, so its window is
-   * halved and fetched again; a full page within one millisecond is passed
-   * to `pageOn`, the only way left to read further.
-   */
-  const walk = async <T>(
-    path: string,
-    params: Record<string, string>,
-    from: number,
-    to: number,
-    pageOn?: (full: T[], end: number) => Promise<T[]>,
-  ): Promise<T[]> => {
-    const rows: T[] = [];
-    const page = async (start: number, end: number): Promise<void> => {
-      const batch = await list<T>(path, {
-        ...params,
-        startTime: String(start),
-        endTime: String(end),
-        limit: String(PAGE_LIMIT),
-      });
-      if (batch.length === PAGE_LIMIT && end > start) {
-        const middle = start + Math.floor((end - start) / 2);
-        await page(start, middle);
-        await page(middle + 1, end);
-        return;
-      }
-      for (const row of batch) rows.push(row);
-      if (batch.length === PAGE_LIMIT && pageOn) for (const row of await pageOn(batch, end)) rows.push(row);
-    };
-    for (let start = from; start <= to; start += WINDOW_MS + 1) await page(start, Math.min(to, start + WINDOW_MS));
-    return rows;
-  };
-
-  /** Fills after a full page, by ID (which cannot be combined with a time window), up to `end`. */
-  const fillsAfter = (symbol: string) => async (full: BinanceFuturesTrade[], end: number) => {
-    const more: BinanceFuturesTrade[] = [];
-    for (let last = full; last.length === PAGE_LIMIT; ) {
-      const fromId = Math.max(...last.map((row) => row.id ?? 0)) + 1;
-      const next = await list<BinanceFuturesTrade>("/fapi/v1/userTrades", {
-        symbol,
-        fromId: String(fromId),
-        limit: String(PAGE_LIMIT),
-      });
-      last = next.filter((row) => typeof row.time === "number" && row.time <= end);
-      for (const row of last) more.push(row);
-      if (last.length < next.length) break;
-    }
-    return more;
-  };
+  const ignore = () => {};
 
   const symbols = new Set<string>();
   for (const position of positions) {
     if (position.symbol && asFiniteNumber(position.positionAmt)) symbols.add(position.symbol);
   }
-  for (const income of await walk<{ symbol?: string }>("/fapi/v1/income", {}, floor, now)) {
+  for (const income of await walk<{ symbol?: string }>(list, "/fapi/v1/income", {}, floor, now, ignore)) {
     if (income.symbol) symbols.add(income.symbol);
   }
 
   const trades: BinanceFuturesTrade[] = [];
   for (const symbol of [...symbols].sort()) {
-    for (const trade of await walk("/fapi/v1/userTrades", { symbol }, floor, now, fillsAfter(symbol))) {
+    for (const trade of await walk(list, "/fapi/v1/userTrades", { symbol }, floor, now, ignore, fillsAfter(list, symbol, ignore))) {
       trades.push(trade);
     }
   }
 
   return { account, positions, trades, bnbUsdtHourly: await fetchBnbHours(ctx, trades) };
 };
+
+/** KVN fork: how far back a USDⓈ-M history read reaches. */
+export const USDM_LOOKBACK_DAYS = FUTURES_LOOKBACK_MS / DAY_MS;
+
+const invalid = (what: string): never => {
+  throw new BrokerRequestError("binance", `Binance futures returned an invalid ${what}`);
+};
+const decimalText = (value: unknown) => (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? value : invalid("fill decimal"));
+const idText = (value: unknown) => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : invalid("fill ID"));
+
+/** One USDⓈ-M fill as Binance reported it: IDs and decimals as text, the fee in its own asset. */
+const usdmExecution = (row: BinanceFuturesTrade, settlement: string | null, bnbUsdtHourly: Record<string, number>) => {
+  const positionSide = row.positionSide as "LONG" | "SHORT" | "BOTH";
+  if ((row.side !== "BUY" && row.side !== "SELL") || !["LONG", "SHORT", "BOTH"].includes(positionSide)) return invalid("fill side");
+  if (!row.symbol || !row.commissionAsset || typeof row.time !== "number" || !Number.isSafeInteger(row.time)) return invalid("fill");
+  const side = row.side === "BUY" ? ("Buy" as const) : ("Sell" as const);
+  const rate = row.commissionAsset === "BNB" ? bnbUsdtHourly[String(hourOf(row.time))] : undefined;
+  return {
+    asset: row.symbol,
+    id: idText(row.id),
+    orderId: idText(row.orderId),
+    time: row.time,
+    side,
+    positionSide,
+    // A hedge leg states its effect; a one-way fill's needs the inventory before it.
+    effect: (positionSide === "BOTH" ? null : (side === "Buy") === (positionSide === "LONG") ? "open" : "close") as
+      | "open"
+      | "close"
+      | "reverse"
+      | null,
+    price: decimalText(row.price),
+    quantity: decimalText(row.qty),
+    multiplier: "1",
+    /** Inventory of this leg before the fill, only when proven; otherwise null. */
+    startPosition: null as string | null,
+    fee: decimalText(row.commission),
+    feeCurrency: row.commissionAsset,
+    /** The contract's margin asset from exchangeInfo, null when Binance no longer lists it. */
+    settlement,
+    /** Null when the fee is in the settlement asset. A BNB fee carries the hour's BNB/USDT open, an estimate; a missing rate is null, never 0. */
+    conversion:
+      row.commissionAsset === settlement
+        ? null
+        : { source: row.commissionAsset === "BNB" ? "BNBUSDT 1h open" : null, rate: rate === undefined ? null : String(rate) },
+    gross: row.realizedPnl == null ? null : decimalText(row.realizedPnl),
+  };
+};
+export type UsdmExecution = ReturnType<typeof usdmExecution>;
+
+/**
+ * Reverses each leg from its current position, only when that position last
+ * changed at the leg's last fill read (the same cutoff) and the chain keeps a
+ * hedge leg on its own side. Any other leg keeps unknown start positions.
+ */
+const proveStartPositions = (fills: UsdmExecution[], positions: BinanceFuturesPosition[]) => {
+  for (const position of positions) {
+    const leg = fills.filter((f) => f.asset === position.symbol && f.positionSide === position.positionSide);
+    if (!leg.length || typeof position.positionAmt !== "string" || position.updateTime !== leg.at(-1)!.time) continue;
+    const scale = Math.max(...[position.positionAmt, ...leg.map((f) => f.quantity)].map((v) => v.split(".")[1]?.length ?? 0));
+    const units = (value: string) => {
+      const [whole = "", fraction = ""] = value.split(".");
+      return BigInt(whole + fraction.padEnd(scale, "0"));
+    };
+    const text = (value: bigint) => {
+      const digits = (value < 0n ? -value : value).toString().padStart(scale + 1, "0");
+      const fraction = scale ? `.${digits.slice(-scale)}` : "";
+      return `${value < 0n ? "-" : ""}${digits.slice(0, digits.length - scale)}${fraction}`;
+    };
+    let after = units(decimalText(position.positionAmt));
+    const starts: bigint[] = [];
+    for (const fill of [...leg].reverse()) {
+      const quantity = units(fill.quantity);
+      after -= fill.side === "Buy" ? quantity : -quantity;
+      starts.unshift(after);
+    }
+    if (starts.some((s) => (position.positionSide === "LONG" && s < 0n) || (position.positionSide === "SHORT" && s > 0n))) continue;
+    leg.forEach((fill, index) => {
+      const before = starts[index]!;
+      fill.startPosition = text(before);
+      if (fill.positionSide !== "BOTH") return;
+      const quantity = units(fill.quantity);
+      fill.effect =
+        before === 0n || before > 0n === (fill.side === "Buy") ? "open" : quantity > (before < 0n ? -before : before) ? "reverse" : "close";
+    });
+  }
+};
+
+/**
+ * KVN fork: every USDⓈ-M fill in [max(from, endTime − 89 days), endTime], read only.
+ * A key without Futures throws BrokerAuthError; an empty window is `coverage: "empty"`.
+ * `exhausted` is false when a page could not be read to its end, a symbol is no longer
+ * listed (-1121) or a fill's contract has no known settlement asset.
+ */
+export async function usdmHistory(
+  credentials: Credentials,
+  endTime: number,
+  target: { mode?: Mode | undefined; fetch?: typeof fetch | undefined } = {},
+  from = 0,
+) {
+  const ctx: FetchContext = { fetch: target.fetch ?? fetch, ...(target.mode ? { mode: target.mode } : {}) };
+  // The futures testnet issues its own keys, as in fetchRaw.
+  const demo = ctx.mode !== "live" && credentials.futuresApiKey && credentials.futuresApiSecret;
+  const apiKey = demo ? credentials.futuresApiKey : credentials.apiKey;
+  const apiSecret = demo ? credentials.futuresApiSecret : credentials.apiSecret;
+  if (!apiKey || !apiSecret) throw new MissingCredentialsError("binance", "Binance connection is missing its API key or secret");
+  const floor = endTime - FUTURES_LOOKBACK_MS;
+  const startTime = Math.max(from, floor);
+  if (!Number.isSafeInteger(startTime) || startTime > endTime) throw new RangeError("Invalid history window");
+  const unlisted = new Set<string>();
+  let exhausted = true;
+  const cut = () => {
+    exhausted = false;
+  };
+  const { call, list } = futuresClient(ctx, apiKey, apiSecret, unlisted);
+  // v2 lists every leg, flat ones too, with when it last changed.
+  const response = await call("/fapi/v2/positionRisk");
+  if (!response.ok) {
+    if (await futuresUnavailable(response)) throw new BrokerAuthError("binance", "This key cannot read Binance USDⓈ-M Futures");
+    rejectBinance("Binance futures", response);
+  }
+  const positions = (await response.json()) as BinanceFuturesPosition[];
+  const info = await throttledFetch(ctx, () => `${hostFor("binance", "futures", ctx.mode)}/fapi/v1/exchangeInfo`);
+  if (!info.ok) rejectBinance("Binance futures", info);
+  const { symbols: listed = [] } = (await info.json()) as { symbols?: { symbol?: string; marginAsset?: string }[] };
+  const settlement = new Map(listed.map((s) => [s.symbol, s.marginAsset]));
+
+  // Positions and income cannot prove every traded symbol; a leg that changed in the window is one more source.
+  const symbols = new Set<string>();
+  for (const p of positions) {
+    if (p.symbol && (asFiniteNumber(p.positionAmt) || (p.updateTime ?? 0) >= startTime)) symbols.add(p.symbol);
+  }
+  for (const income of await walk<{ symbol?: string }>(list, "/fapi/v1/income", {}, startTime, endTime, cut)) {
+    if (income.symbol) symbols.add(income.symbol);
+  }
+  const rows = new Map<string, BinanceFuturesTrade>();
+  for (const symbol of [...symbols].sort()) {
+    for (const row of await walk(list, "/fapi/v1/userTrades", { symbol }, startTime, endTime, cut, fillsAfter(list, symbol, cut))) {
+      const key = JSON.stringify([row.symbol, row.id]);
+      const previous = rows.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(row))
+        throw Object.assign(new BrokerRequestError("binance", "Binance futures returned one fill ID with two records"), { name: "FillConflictError" });
+      rows.set(key, row);
+    }
+  }
+  if (unlisted.size) exhausted = false;
+  const rates = await fetchBnbHours(ctx, [...rows.values()]);
+  const fills = [...rows.values()]
+    .map((row) => usdmExecution(row, settlement.get(row.symbol) ?? null, rates))
+    .sort((a, b) => a.time - b.time || a.asset.localeCompare(b.asset) || Number(a.id) - Number(b.id));
+  if (fills.some((f) => f.settlement === null)) exhausted = false;
+  if (exhausted) proveStartPositions(fills, positions);
+  return {
+    fills,
+    /** Position verification facts: every leg open now or changed in the window, as positionRisk reported it. */
+    positions: positions
+      .filter((p) => asFiniteNumber(p.positionAmt) || (p.updateTime ?? 0) >= startTime)
+      .map((p) => ({ symbol: p.symbol, positionSide: p.positionSide, amount: p.positionAmt, updateTime: p.updateTime ?? null })),
+    unlisted: [...unlisted].sort(),
+    floor,
+    startTime,
+    endTime,
+    exhausted,
+    coverage: !exhausted || fills.length ? ("partial" as const) : ("empty" as const),
+  };
+}
 
 const fetchRaw = async (credentials: Credentials, ctx: FetchContext) => {
   const { apiKey, apiSecret } = credentials;

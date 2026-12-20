@@ -43,3 +43,8 @@ test("an empty response differs from denial and a saturated millisecond", async 
   await expect(perpHistory("wallet", 10, fixture([], 403))).rejects.toThrow();
   expect((await perpHistory("wallet", 10, fixture(Array(2000).fill(fill)))).coverage).toBe("partial");
 });
+test("inclusive window distinguishes exhaustion from stalled pagination", async () => {
+  expect(await perpHistory("wallet", 10, fixture([fill]), 4)).toMatchObject({ startTime: 4, exhausted: true });
+  expect(await perpHistory("wallet", 10, fixture(Array(2000).fill(fill)), 4)).toMatchObject({ exhausted: false });
+  await expect(perpHistory("wallet", 10, fixture([fill]), 5)).rejects.toThrow();
+});

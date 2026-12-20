@@ -195,11 +195,11 @@ function execution(row: Raw) {
 export type PerpExecution = ReturnType<typeof execution>;
 
 /** Default USDC universe only. Source order breaks timestamp ties. Retention before the first returned fill is unknown. */
-export async function perpHistory(user: string, endTime: number, target: HyperliquidTarget = {}) {
+export async function perpHistory(user: string, endTime: number, target: HyperliquidTarget = {}, from = 0) {
   const meta = await hyperliquidInfo<{ universe: { name: string }[] }>({ type: "meta" }, target);
   const assets = new Set(meta.universe.map((a) => a.name));
   const seen = new Map<string, PerpExecution>();
-  let startTime = 0;
+  let startTime = from;
   let partial = false;
   for (let page = 0; page < 20; page++) {
     const rows = await hyperliquidInfo<Raw[]>(
@@ -208,6 +208,7 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
     );
     if (!Array.isArray(rows)) throw Error("Invalid fill page");
     if (
+      page > 0 &&
       rows.length &&
       rows.every((row) => Number.isSafeInteger(row.time) && row.time <= startTime) &&
       rows.some((row) => row.time < startTime)
@@ -226,7 +227,7 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
       const fill = execution(row);
       const key = JSON.stringify([fill.asset, fill.id]);
       const previous = seen.get(key);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(fill)) throw Error("Conflicting fill");
+      if (previous && JSON.stringify(previous) !== JSON.stringify(fill)) throw Object.assign(Error("Conflicting fill"), { name: "FillConflictError" });
       seen.set(key, fill);
     }
     if (rows.length < 2000) break;
@@ -237,6 +238,10 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
     startTime = last;
   }
   const fills = [...seen.values()];
+  return { fills, gap: positionGap(fills), endTime, startTime: from, exhausted: !partial, coverage: partial || fills.length ? ("partial" as const) : ("empty" as const) };
+}
+
+export function positionGap(fills: PerpExecution[]) {
   const scale = Math.max(0, ...fills.flatMap((f) => [f.quantity, f.startPosition].map((x) => x.split(".")[1]?.length ?? 0)));
   function units(value: string) {
     const [whole, fraction = ""] = value.split(".");
@@ -249,5 +254,5 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
     if ((positions.get(fill.asset) ?? 0n) !== before) gap = true;
     positions.set(fill.asset, before + (fill.side === "Buy" ? 1n : -1n) * units(fill.quantity));
   }
-  return { fills, gap, endTime, coverage: partial || fills.length ? ("partial" as const) : ("empty" as const) };
+  return gap;
 }

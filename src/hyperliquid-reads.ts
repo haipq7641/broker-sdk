@@ -164,3 +164,90 @@ export function subscribeHyperliquidStream(options: HyperliquidStreamOptions): v
   onStatus("connecting");
   open();
 }
+
+function decimal(value: unknown) {
+  if (typeof value !== "string" || !/^-?\d+(\.\d+)?$/.test(value)) throw Error("Invalid fill decimal");
+  return value;
+}
+function executionId(value: unknown) {
+  if (typeof value === "string" && /^\d+$/.test(value)) return value;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("Invalid execution identity");
+  return String(value);
+}
+function execution(row: Raw) {
+  if ((row.side !== "B" && row.side !== "A") || typeof row.feeToken !== "string" || !row.feeToken)
+    throw Error("Invalid execution");
+  return {
+    asset: String(row.coin),
+    id: executionId(row.tid),
+    orderId: executionId(row.oid),
+    time: Number(row.time),
+    side: row.side === "B" ? "Buy" : "Sell",
+    price: decimal(row.px),
+    quantity: decimal(row.sz),
+    multiplier: "1",
+    startPosition: decimal(row.startPosition),
+    fee: decimal(row.fee),
+    feeCurrency: row.feeToken,
+    gross: row.closedPnl == null ? null : decimal(row.closedPnl),
+  };
+}
+export type PerpExecution = ReturnType<typeof execution>;
+
+/** Default USDC universe only. Source order breaks timestamp ties. Retention before the first returned fill is unknown. */
+export async function perpHistory(user: string, endTime: number, target: HyperliquidTarget = {}) {
+  const meta = await hyperliquidInfo<{ universe: { name: string }[] }>({ type: "meta" }, target);
+  const assets = new Set(meta.universe.map((a) => a.name));
+  const seen = new Map<string, PerpExecution>();
+  let startTime = 0;
+  let partial = false;
+  for (let page = 0; page < 20; page++) {
+    const rows = await hyperliquidInfo<Raw[]>(
+      { type: "userFillsByTime", user, startTime, endTime, aggregateByTime: false },
+      target,
+    );
+    if (!Array.isArray(rows)) throw Error("Invalid fill page");
+    if (
+      rows.length &&
+      rows.every((row) => Number.isSafeInteger(row.time) && row.time <= startTime) &&
+      rows.some((row) => row.time < startTime)
+    ) {
+      partial = true;
+      break;
+    }
+    let last = startTime;
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row.time) || row.time < last || row.time > endTime) throw Error("Unordered fill page");
+      last = row.time;
+      if (!assets.has(row.coin)) {
+        if (!/^@\d+$|^[^/]+\/[^/]+$/.test(row.coin)) partial = true;
+        continue;
+      }
+      const fill = execution(row);
+      const key = JSON.stringify([fill.asset, fill.id]);
+      const previous = seen.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(fill)) throw Error("Conflicting fill");
+      seen.set(key, fill);
+    }
+    if (rows.length < 2000) break;
+    if (last === startTime || page === 19) {
+      partial = true;
+      break;
+    }
+    startTime = last;
+  }
+  const fills = [...seen.values()];
+  const scale = Math.max(0, ...fills.flatMap((f) => [f.quantity, f.startPosition].map((x) => x.split(".")[1]?.length ?? 0)));
+  function units(value: string) {
+    const [whole, fraction = ""] = value.split(".");
+    return BigInt(whole + fraction.padEnd(scale, "0"));
+  }
+  const positions = new Map<string, bigint>();
+  let gap = false;
+  for (const fill of fills) {
+    const before = units(fill.startPosition);
+    if ((positions.get(fill.asset) ?? 0n) !== before) gap = true;
+    positions.set(fill.asset, before + (fill.side === "Buy" ? 1n : -1n) * units(fill.quantity));
+  }
+  return { fills, gap, endTime, coverage: partial || fills.length ? ("partial" as const) : ("empty" as const) };
+}

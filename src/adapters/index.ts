@@ -33,7 +33,17 @@ export {
   type AlpacaBarRow,
 } from "./alpaca-bars.js";
 export { buildBar, effectiveBarLimit, finalizeBars } from "./bars.js";
-export { binance, parseBinanceFuturesTrades, usdmHistory, USDM_LOOKBACK_DAYS, type BinanceRaw, type UsdmExecution } from "./binance.js";
+export {
+  binance,
+  binanceSpotHistory,
+  parseBinanceFuturesTrades,
+  SPOT_LOOKBACK_DAYS,
+  usdmHistory,
+  USDM_LOOKBACK_DAYS,
+  type BinanceRaw,
+  type BinanceSpotExecution,
+  type UsdmExecution,
+} from "./binance.js";
 export { bybit, type BybitRaw } from "./bybit.js";
 export {
   coinbase,

@@ -333,10 +333,10 @@ const fetchBnbHours = async (ctx: FetchContext, trades: BinanceFuturesTrade[]): 
 
 type List = <T>(path: string, params?: Record<string, string>) => Promise<T[]>;
 
-/** Signed USDⓈ-M reads. A symbol Binance no longer lists (-1121) reads as empty and is added to `unlisted`. */
-const futuresClient = (ctx: FetchContext, apiKey: string, apiSecret: string, unlisted = new Set<string>()) => {
+/** Signed USDⓈ-M (or Spot) reads. A symbol Binance no longer lists (-1121) reads as empty and is added to `unlisted`. */
+const futuresClient = (ctx: FetchContext, apiKey: string, apiSecret: string, unlisted = new Set<string>(), api: "futures" | "spot" = "futures") => {
   const call = (path: string, params?: Record<string, string>) =>
-    throttledFetch(ctx, () => `${hostFor("binance", "futures", ctx.mode)}${path}?${signedQuery(apiSecret, params)}`, {
+    throttledFetch(ctx, () => `${hostFor("binance", api, ctx.mode)}${path}?${signedQuery(apiSecret, params)}`, {
       headers: { "X-MBX-APIKEY": apiKey },
     });
   const list: List = async <T>(path: string, params?: Record<string, string>): Promise<T[]> => {
@@ -346,7 +346,7 @@ const futuresClient = (ctx: FetchContext, apiKey: string, apiSecret: string, unl
         if (params?.symbol) unlisted.add(params.symbol);
         return [];
       }
-      rejectBinance("Binance futures", response);
+      rejectBinance(api === "spot" ? "Binance" : "Binance futures", response);
     }
     return (await response.json()) as T[];
   };
@@ -453,7 +453,7 @@ const fetchFutures = async (
 export const USDM_LOOKBACK_DAYS = FUTURES_LOOKBACK_MS / DAY_MS;
 
 const invalid = (what: string): never => {
-  throw new BrokerRequestError("binance", `Binance futures returned an invalid ${what}`);
+  throw new BrokerRequestError("binance", `Binance returned an invalid ${what}`);
 };
 const decimalText = (value: unknown) => (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? value : invalid("fill decimal"));
 const idText = (value: unknown) => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : invalid("fill ID"));
@@ -611,6 +611,223 @@ export async function usdmHistory(
     endTime,
     exhausted,
     coverage: !exhausted || fills.length ? ("partial" as const) : ("empty" as const),
+  };
+}
+
+type BinanceSpotTrade = {
+  symbol?: string;
+  id?: number;
+  orderId?: number;
+  price?: string;
+  qty?: string;
+  quoteQty?: string;
+  commission?: string;
+  commissionAsset?: string;
+  time?: number;
+  isBuyer?: boolean;
+  isMaker?: boolean;
+};
+type SpotBalances = Map<string, string>;
+
+/** Daily account snapshots, the only proof of a past Spot balance, keep one month: the read stays two days inside it. */
+const SPOT_LOOKBACK_MS = 28 * DAY_MS;
+/** KVN fork: how far back a Spot history read reaches. */
+export const SPOT_LOOKBACK_DAYS = SPOT_LOOKBACK_MS / DAY_MS;
+
+const dayOf = (time: number) => Math.floor(time / DAY_MS);
+const negate = (value: string) => (value.startsWith("-") ? value.slice(1) : `-${value}`);
+/** Exact sum of decimal strings, without trailing zeros. */
+const sumDecimals = (...values: string[]) => {
+  const scale = Math.max(0, ...values.map((v) => v.split(".")[1]?.length ?? 0));
+  let total = 0n;
+  for (const value of values) {
+    const [whole = "", fraction = ""] = value.replace("-", "").split(".");
+    total += (value.startsWith("-") ? -1n : 1n) * BigInt(whole + fraction.padEnd(scale, "0"));
+  }
+  const digits = (total < 0n ? -total : total).toString().padStart(scale + 1, "0");
+  const fraction = digits.slice(digits.length - scale).replace(/0+$/, "");
+  return `${total < 0n ? "-" : ""}${digits.slice(0, digits.length - scale)}${fraction ? `.${fraction}` : ""}`;
+};
+/** free + locked per asset, the whole Spot wallet. */
+const totals = (balances: { asset?: string; free?: string; locked?: string }[] = []): SpotBalances =>
+  new Map(balances.flatMap((b) => (b.asset ? [[b.asset, sumDecimals(decimalText(b.free ?? "0"), decimalText(b.locked ?? "0"))] as const] : [])));
+
+/**
+ * One Spot fill as Binance reported it. `asset` is the base, `pair` the symbol, `lot` the base's LOT_SIZE step.
+ * `units`: base the balance moved, after a fee paid in the base (a buy receives qty − fee). `startPosition` is the
+ * whole Spot wallet's base balance before the fill, set only when daily snapshots prove the fill's UTC day.
+ */
+const spotExecution = (row: BinanceSpotTrade, base: string, quote: string, lot: string, bnbUsdtHourly: Record<string, number>) => {
+  if (typeof row.isBuyer !== "boolean" || !row.symbol || !row.commissionAsset || typeof row.time !== "number" || !Number.isSafeInteger(row.time))
+    return invalid("fill");
+  const side = row.isBuyer ? ("Buy" as const) : ("Sell" as const);
+  const quantity = decimalText(row.qty);
+  const fee = decimalText(row.commission);
+  const baseFee = row.commissionAsset === base ? fee : "0";
+  const rate = row.commissionAsset === "BNB" ? bnbUsdtHourly[String(hourOf(row.time))] : undefined;
+  return {
+    asset: base,
+    pair: row.symbol,
+    quote,
+    lot,
+    id: idText(row.id),
+    orderId: idText(row.orderId),
+    time: row.time,
+    side,
+    price: decimalText(row.price),
+    quantity,
+    quoteQuantity: decimalText(row.quoteQty),
+    units: sumDecimals(quantity, side === "Buy" ? negate(baseFee) : baseFee),
+    multiplier: "1",
+    startPosition: null as string | null,
+    fee,
+    feeCurrency: row.commissionAsset,
+    /** Null when the fee is in the base or the quote. A BNB fee carries the hour's BNB/USDT open, an estimate; a missing rate is null, never 0. */
+    conversion:
+      row.commissionAsset === base || row.commissionAsset === quote
+        ? null
+        : { source: row.commissionAsset === "BNB" ? "BNBUSDT 1h open" : null, rate: rate === undefined ? null : String(rate) },
+    maker: row.isMaker === true,
+    gross: null,
+  };
+};
+export type BinanceSpotExecution = ReturnType<typeof spotExecution>;
+
+/** Every row of one symbol in [start, end]: the most recent page, or, when that is full inside the window, ID pages from the window's first fill. */
+const spotTrades = async (list: List, symbol: string, start: number, end: number, cut: () => void) => {
+  const rows = await list<BinanceSpotTrade>("/api/v3/myTrades", { symbol, limit: String(PAGE_LIMIT) });
+  if (rows.length === PAGE_LIMIT && rows.every((row) => (row.time ?? 0) >= start)) {
+    let fromId: number | undefined;
+    // A time window may span at most 24 hours; with one it returns its oldest fill first.
+    for (let day = start; day <= end && fromId === undefined; day += DAY_MS) {
+      const [first] = await list<BinanceSpotTrade>("/api/v3/myTrades", { symbol, startTime: String(day), endTime: String(Math.min(end, day + DAY_MS - 1)), limit: "1" });
+      fromId = first?.id;
+    }
+    while (fromId !== undefined) {
+      const page = await list<BinanceSpotTrade>("/api/v3/myTrades", { symbol, fromId: String(fromId), limit: String(PAGE_LIMIT) });
+      const after = fromId;
+      if (page.some((row) => typeof row.id !== "number" || row.id < after)) {
+        cut();
+        break;
+      }
+      rows.push(...page);
+      fromId = page.length === PAGE_LIMIT && page.every((row) => (row.time ?? 0) <= end) ? Math.max(...page.map((row) => row.id!)) + 1 : undefined;
+    }
+  }
+  return rows.filter((row) => typeof row.time === "number" && row.time >= start && row.time <= end);
+};
+
+/**
+ * Sets each fill's base balance before it, per UTC day, only when the snapshot before the day plus the day's fills
+ * equals the balance at its end (its snapshot, or the balance now for today). A day that does not reconcile moved the
+ * base outside these fills (a transfer, another pair, Earn, a dust conversion) and keeps every start unknown.
+ */
+const proveSpotBalances = (fills: BinanceSpotExecution[], dayEnds: Map<number, SpotBalances>) => {
+  const days = new Map<string, BinanceSpotExecution[]>();
+  for (const fill of fills) {
+    const key = JSON.stringify([fill.asset, dayOf(fill.time)]);
+    days.set(key, [...(days.get(key) ?? []), fill]);
+  }
+  for (const day of days.values()) {
+    const { asset, time } = day[0]!;
+    const open = dayEnds.get(dayOf(time) - 1);
+    const close = dayEnds.get(dayOf(time));
+    if (!open || !close) continue;
+    const moved = day.map((f) => (f.side === "Buy" ? f.units : negate(f.units)));
+    if (sumDecimals(open.get(asset) ?? "0", ...moved) !== sumDecimals(close.get(asset) ?? "0")) continue;
+    let balance = sumDecimals(open.get(asset) ?? "0");
+    day.forEach((fill, index) => {
+      fill.startPosition = balance;
+      balance = sumDecimals(balance, moved[index]!);
+    });
+  }
+};
+
+/**
+ * KVN fork: every Spot fill against `quote` in [start of from's UTC day, endTime], at most 28 days back, read only.
+ * Binance lists fills per symbol only, so the pairs come from base assets held now or at a day's end in the window's
+ * daily snapshots. A pair bought and sold out between two snapshots is never found, so the coverage is always partial.
+ * A key that cannot read Spot throws BrokerAuthError; `exhausted` is false when a page could not be read to its end.
+ */
+export async function binanceSpotHistory(
+  credentials: Credentials,
+  endTime: number,
+  target: { mode?: Mode | undefined; fetch?: typeof fetch | undefined; quote: string },
+  from = 0,
+) {
+  const ctx: FetchContext = { fetch: target.fetch ?? fetch, ...(target.mode ? { mode: target.mode } : {}) };
+  const { apiKey, apiSecret } = credentials;
+  if (!apiKey || !apiSecret) throw new MissingCredentialsError("binance", "Binance connection is missing its API key or secret");
+  const floor = dayOf(endTime) * DAY_MS - SPOT_LOOKBACK_MS;
+  const startTime = Math.max(dayOf(from) * DAY_MS, floor);
+  if (!Number.isSafeInteger(startTime) || startTime > endTime) throw new RangeError("Invalid history window");
+  const unlisted = new Set<string>();
+  let exhausted = true;
+  const cut = () => {
+    exhausted = false;
+  };
+  const { call, list } = futuresClient(ctx, apiKey, apiSecret, unlisted, "spot");
+  const denied = async (response: Response) => response.status === 401 || (response.status === 400 && (await errorCode(response)) === -2015);
+  const response = await call("/api/v3/account", { omitZeroBalances: "true" });
+  if (!response.ok) {
+    if (await denied(response)) throw new BrokerAuthError("binance", "This key cannot read Binance Spot");
+    rejectBinance("Binance", response);
+  }
+  const now = totals(((await response.json()) as BinanceAccount).balances);
+  // Each day's balance at its last second; today's is the balance now. The testnet has no snapshots.
+  const dayEnds = new Map<number, SpotBalances>();
+  if (ctx.mode === "live") {
+    const snapshot = await call("/sapi/v1/accountSnapshot", { type: "SPOT", startTime: String(startTime - HOUR_MS), endTime: String(endTime), limit: "30" });
+    if (!snapshot.ok) {
+      if (await denied(snapshot)) throw new BrokerAuthError("binance", "This key cannot read Binance Spot snapshots");
+      rejectBinance("Binance", snapshot);
+    }
+    const { snapshotVos = [] } = (await snapshot.json()) as { snapshotVos?: { updateTime?: number; data?: { balances?: { asset?: string; free?: string; locked?: string }[] } }[] };
+    for (const day of snapshotVos) if (typeof day.updateTime === "number") dayEnds.set(dayOf(day.updateTime), totals(day.data?.balances));
+  }
+  dayEnds.set(dayOf(endTime), now);
+
+  const info = await throttledFetch(ctx, () => `${hostFor("binance", "spot", ctx.mode)}/api/v3/exchangeInfo`);
+  if (!info.ok) rejectBinance("Binance", info);
+  const { symbols: listed = [] } = (await info.json()) as {
+    symbols?: { symbol?: string; baseAsset?: string; quoteAsset?: string; filters?: { filterType?: string; stepSize?: string }[] }[];
+  };
+  const held = new Set<string>();
+  for (const balances of dayEnds.values()) for (const [asset, amount] of balances) if (amount !== "0") held.add(asset);
+  const pairs = listed
+    .filter((s) => s.symbol && s.quoteAsset === target.quote && s.baseAsset && held.has(s.baseAsset))
+    .sort((a, b) => a.symbol!.localeCompare(b.symbol!));
+
+  const rows = new Map<string, BinanceSpotTrade>();
+  for (const { symbol } of pairs) {
+    for (const row of await spotTrades(list, symbol!, startTime, endTime, cut)) {
+      const key = JSON.stringify([row.symbol, row.id]);
+      const previous = rows.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(row))
+        throw Object.assign(new BrokerRequestError("binance", "Binance returned one fill ID with two records"), { name: "FillConflictError" });
+      rows.set(key, row);
+    }
+  }
+  if (unlisted.size) exhausted = false;
+  const rates = await fetchBnbHours(ctx, [...rows.values()]);
+  const bySymbol = new Map(pairs.map((s) => [s.symbol, s]));
+  const fills = [...rows.values()]
+    .map((row) => {
+      const pair = bySymbol.get(row.symbol)!;
+      const step = pair.filters?.find((f) => f.filterType === "LOT_SIZE")?.stepSize ?? "0";
+      return spotExecution(row, pair.baseAsset!, target.quote, sumDecimals(decimalText(step)), rates);
+    })
+    .sort((a, b) => a.time - b.time || a.pair.localeCompare(b.pair) || Number(a.id) - Number(b.id));
+  proveSpotBalances(fills, dayEnds);
+  return {
+    fills,
+    /** The symbols read: base assets held now or at a snapshot's day end, against the quote. */
+    pairs: pairs.map((s) => s.symbol!),
+    floor,
+    startTime,
+    endTime,
+    exhausted,
+    coverage: "partial" as "partial" | "empty",
   };
 }
 

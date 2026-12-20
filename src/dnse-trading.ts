@@ -48,6 +48,25 @@ export type DnseOrder = {
   error?: string;
 };
 
+/**
+ * One fill of a stock order, read from its execution report. `id` is `<accountNo>:<transDate>_<orderId>#<filled total after it>`:
+ * DNSE gives fills no id of their own, and an order's filled total only rises. Quantity in shares, price in whole VND.
+ */
+export type DnseFill = {
+  id: string;
+  orderId: string;
+  accountNo: string;
+  symbol: string;
+  side: "NB" | "NS";
+  quantity: number;
+  price: number;
+  /** The report's modifiedDate (ISO, UTC). */
+  time: string;
+  /** As DNSE reports them: rates of the order, not the fee or tax charged on this fill. */
+  feeRate?: number;
+  taxRate?: number;
+};
+
 /** The only order this module sends: a HOSE limit order in whole VND, `STOCK` / `NORMAL`. */
 export type DnseOrderInput = {
   symbol: string;
@@ -187,6 +206,8 @@ export function connectDnseTrading(options: DnseTradingOptions) {
   const PAGE_SIZE = 100;
   const scope = { marketType: "STOCK", orderCategory: "NORMAL" } as const;
   const DATE = /^\d{4}-\d{2}-\d{2}$/;
+  // Board lot on HOSE, HNX and UPCoM: an order of whole lots matches in whole lots.
+  const LOT = 100;
 
   return {
     /** Every order of the subaccount's book (today's orders, whatever their status), all pages. Needs no Trading Token. */
@@ -221,6 +242,55 @@ export function connectDnseTrading(options: DnseTradingOptions) {
           const order = parseOrder(value, accountNo, true);
           if (order.id !== id) throw invalidOrder();
           return order;
+        },
+      });
+    },
+    /**
+     * One order's fills from its execution reports (`/executions/{id}`). A fill is a report whose filled total rose by exactly its
+     * `lastQuantity`; a repeated or status-only report adds nothing. A rise no single report explains (two fills merged, an odd lot on a
+     * board-lot order, no reports at all) yields no fill and `complete: false`: fills are never derived from the total or the average price.
+     * DNSE reports fee and tax as rates, not amounts charged.
+     */
+    async executions(id: string): Promise<{ order: DnseOrder; fills: DnseFill[]; complete: boolean }> {
+      if (!/^[\w-]{1,64}$/.test(id)) throw new Error("Invalid DNSE order id");
+      const dnse = await client();
+      return dnse.request({
+        method: "GET", path: `/accounts/${accountNo}/executions/${id}`, query: scope,
+        parse: (value) => {
+          const order = parseOrder(value, accountNo, true);
+          const raw = isRecord(value) ? value.reports ?? [] : [];
+          if (order.id !== id || !Array.isArray(raw)) throw invalidOrder();
+          const rate = (v: unknown) => {
+            if (v === undefined || v === null) return undefined;
+            if (!isAmount(v)) throw invalidOrder();
+            return v;
+          };
+          const reports = raw.map((row: unknown) => {
+            const report = parseOrder(row, accountNo, true);
+            const { lastQuantity = 0, lastPrice = 0, feeRate, taxRate } = row as Record<string, unknown>;
+            if (report.id !== id || report.symbol !== order.symbol || report.side !== order.side || report.transDate !== order.transDate ||
+                !isCount(lastQuantity) || !isAmount(lastPrice)) throw invalidOrder();
+            return { ...report, lastQuantity, lastPrice, feeRate: rate(feeRate), taxRate: rate(taxRate) };
+          }).sort((a, b) => (a.filledQuantity ?? 0) - (b.filledQuantity ?? 0) || (a.modifiedAt ?? "").localeCompare(b.modifiedAt ?? ""));
+          const fills: DnseFill[] = [];
+          let total = 0;
+          let complete = true;
+          for (const r of reports) {
+            const now = r.filledQuantity ?? 0;
+            if (now === total) continue;
+            const step = now - total;
+            total = now;
+            if (step !== r.lastQuantity || !isPositiveInt(r.lastPrice) || !r.modifiedAt || (order.quantity % LOT === 0 && step % LOT !== 0)) {
+              complete = false;
+              continue;
+            }
+            fills.push({
+              id: `${accountNo}:${order.transDate ?? ""}_${id}#${now}`, orderId: id, accountNo, symbol: order.symbol, side: order.side,
+              quantity: step, price: r.lastPrice, time: r.modifiedAt,
+              ...(r.feeRate === undefined ? {} : { feeRate: r.feeRate }), ...(r.taxRate === undefined ? {} : { taxRate: r.taxRate }),
+            });
+          }
+          return { order, fills, complete: complete && total === (order.filledQuantity ?? 0) };
         },
       });
     },

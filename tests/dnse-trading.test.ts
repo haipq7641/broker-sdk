@@ -284,3 +284,69 @@ describe("DNSE order reads", () => {
     expect((["filled", "canceled", "expired", "done_for_day", "rejected"] as const).every(dnseOrderIsFinal)).toBe(true);
   });
 });
+
+describe("DNSE executions", () => {
+  // DNSE's own STOCK example (spec 2026-09-15): reports come unordered and one is repeated.
+  const report = (over: Record<string, unknown> = {}) => ({
+    id: 1651, side: "NB", accountNo, symbol: "HPG", price: 24250, quantity: 500, orderType: "LO", orderStatus: "PartiallyFilled",
+    fillQuantity: 100, lastQuantity: 100, lastPrice: 24250, averagePrice: 24250, transDate: "2026-07-13",
+    createdDate: "2026-07-13T06:50:36.532741Z", modifiedDate: "2026-07-13T06:50:51.613222Z", taxRate: 0, exchangeFeeRate: 0,
+    feeRate: 0.00027, leaveQuantity: 400, canceledQuantity: 0, error: "", priceSecure: 24250, loanPackageId: 5757,
+    metadata: '{"orderSession":"OPEN","eventNo":3}', ...over,
+  });
+  const second = { fillQuantity: 200, lastPrice: 24200, averagePrice: 24225, leaveQuantity: 300, modifiedDate: "2026-07-13T06:50:59.052768Z" };
+  const detail = (reports: unknown[] | undefined, over: Record<string, unknown> = {}) => ({
+    ...report({ ...second, orderCategory: "NORMAL", marketType: "STOCK", exchangeFeeRate: 0.00027 }), ...over,
+    ...(reports ? { reports } : {}),
+  });
+  const example = [
+    report(), report(),
+    report({ orderStatus: "PendingNew", fillQuantity: 0, lastQuantity: 0, lastPrice: 0, averagePrice: 0, error: "<no value>", modifiedDate: "2026-07-13T06:50:36.532743Z" }),
+    report({ orderStatus: "New", fillQuantity: 0, lastQuantity: 0, lastPrice: 0, averagePrice: 0, modifiedDate: "2026-07-13T06:50:36.545128Z" }),
+    report(second),
+  ];
+
+  test("several fills of one order come from reports whose filled total rose by their last quantity, in order, once each", async () => {
+    const read = reads(() => detail(example));
+    const { order, fills, complete } = await read.trading.executions("1651");
+    expect(read.paths()).toEqual(["/accounts", `/accounts/${accountNo}/executions/1651?marketType=STOCK&orderCategory=NORMAL`]);
+    expect(header(read.calls[1], "trading-token")).toBeNull();
+    expect(order).toMatchObject({ id: "1651", filledQuantity: 200, averagePrice: 24225 });
+    expect(complete).toBe(true);
+    expect(fills).toEqual([
+      { id: `${accountNo}:2026-07-13_1651#100`, orderId: "1651", accountNo, symbol: "HPG", side: "NB", quantity: 100, price: 24250,
+        time: "2026-07-13T06:50:51.613222Z", feeRate: 0.00027, taxRate: 0 },
+      { id: `${accountNo}:2026-07-13_1651#200`, orderId: "1651", accountNo, symbol: "HPG", side: "NB", quantity: 100, price: 24200,
+        time: "2026-07-13T06:50:59.052768Z", feeRate: 0.00027, taxRate: 0 },
+    ]);
+  });
+
+  test("an order that reports only its average price and filled total yields no fill, and neither does a jump of two fills", async () => {
+    const bare = await reads(() => detail(undefined)).trading.executions("1651");
+    expect(bare).toMatchObject({ fills: [], complete: false, order: { filledQuantity: 200, averagePrice: 24225 } });
+    // The 100 → 300 step is two or more fills at an unknown split: nothing is derived from the totals.
+    const jump = await reads(() => detail([report(), report({ ...second, fillQuantity: 300 })], { fillQuantity: 300 })).trading.executions("1651");
+    expect(jump.complete).toBe(false);
+    expect(jump.fills.map((fill) => fill.quantity)).toEqual([100]);
+    // A board-lot order fills in lots of 100 shares; an odd 50 is not taken as a fill.
+    const odd = await reads(() => detail([report({ fillQuantity: 50, lastQuantity: 50 })], { fillQuantity: 50 })).trading.executions("1651");
+    expect(odd).toMatchObject({ fills: [], complete: false });
+  });
+
+  test("two subaccounts trading the same symbol keep their fills apart, and a report of another order or subaccount is refused", async () => {
+    const other = "0001179020";
+    const net = network((call) => {
+      if (call.url.pathname === "/accounts") return { accounts: [{ id: accountNo }, { id: other }] };
+      const no = call.url.pathname.split("/")[2];
+      return detail([report({ accountNo: no }), report({ ...second, accountNo: no })], { accountNo: no });
+    });
+    const [a, b] = await Promise.all([accountNo, other].map((no) => connectDnseTrading({ credentials, accountNo: no, fetch: net.fetch }).executions("1651")));
+    expect(a?.fills.map((fill) => fill.accountNo)).toEqual([accountNo, accountNo]);
+    expect(b?.fills.map((fill) => fill.accountNo)).toEqual([other, other]);
+    expect(new Set([...(a?.fills ?? []), ...(b?.fills ?? [])].map((fill) => fill.id)).size).toBe(4);
+    for (const over of [{ accountNo: other }, { id: 1652 }, { symbol: "FPT" }, { side: "NS" }, { transDate: "2026-07-14" }, { lastQuantity: -1 }]) {
+      await expect(reads(() => detail([report(over)])).trading.executions("1651")).rejects.toThrow("Invalid DNSE order response");
+    }
+    await expect(reads(() => detail(example)).trading.executions("1652")).rejects.toThrow("Invalid DNSE order response");
+  });
+});

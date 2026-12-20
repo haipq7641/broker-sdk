@@ -194,11 +194,20 @@ function execution(row: Raw) {
 }
 export type PerpExecution = ReturnType<typeof execution>;
 
-/** Default USDC universe only. Source order breaks timestamp ties. Retention before the first returned fill is unknown. */
-export async function perpHistory(user: string, endTime: number, target: HyperliquidTarget = {}, from = 0) {
-  const meta = await hyperliquidInfo<{ universe: { name: string }[] }>({ type: "meta" }, target);
-  const assets = new Set(meta.universe.map((a) => a.name));
-  const seen = new Map<string, PerpExecution>();
+const SPOT_COIN = /^@\d+$|^[^/]+\/[^/]+$/;
+
+/**
+ * Pages userFillsByTime over [from, endTime] inclusively. `pick` turns a row into a fill, null to skip it (another market),
+ * undefined when it belongs to this market but cannot be resolved: the read is then partial.
+ */
+async function fillHistory<F extends { asset: string; id: string }>(
+  user: string,
+  endTime: number,
+  target: HyperliquidTarget,
+  from: number,
+  pick: (row: Raw) => F | null | undefined,
+) {
+  const seen = new Map<string, F>();
   let startTime = from;
   let partial = false;
   for (let page = 0; page < 20; page++) {
@@ -220,11 +229,9 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
     for (const row of rows) {
       if (!Number.isSafeInteger(row.time) || row.time < last || row.time > endTime) throw Error("Unordered fill page");
       last = row.time;
-      if (!assets.has(row.coin)) {
-        if (!/^@\d+$|^[^/]+\/[^/]+$/.test(row.coin)) partial = true;
-        continue;
-      }
-      const fill = execution(row);
+      const fill = pick(row);
+      if (fill === undefined) partial = true;
+      if (!fill) continue;
       const key = JSON.stringify([fill.asset, fill.id]);
       const previous = seen.get(key);
       if (previous && JSON.stringify(previous) !== JSON.stringify(fill)) throw Object.assign(Error("Conflicting fill"), { name: "FillConflictError" });
@@ -238,7 +245,67 @@ export async function perpHistory(user: string, endTime: number, target: Hyperli
     startTime = last;
   }
   const fills = [...seen.values()];
-  return { fills, gap: positionGap(fills), endTime, startTime: from, exhausted: !partial, coverage: partial || fills.length ? ("partial" as const) : ("empty" as const) };
+  return { fills, endTime, startTime: from, exhausted: !partial, coverage: partial || fills.length ? ("partial" as const) : ("empty" as const) };
+}
+
+/** Default USDC universe only. Source order breaks timestamp ties. Retention before the first returned fill is unknown. */
+export async function perpHistory(user: string, endTime: number, target: HyperliquidTarget = {}, from = 0) {
+  const meta = await hyperliquidInfo<{ universe: { name: string }[] }>({ type: "meta" }, target);
+  const assets = new Set(meta.universe.map((a) => a.name));
+  const result = await fillHistory(user, endTime, target, from, (row) =>
+    assets.has(row.coin) ? execution(row) : SPOT_COIN.test(row.coin) ? null : undefined,
+  );
+  return { ...result, gap: positionGap(result.fills) };
+}
+
+/** a + b, exact decimal strings. */
+function addDecimal(a: string, b: string) {
+  const scale = Math.max(a.split(".")[1]?.length ?? 0, b.split(".")[1]?.length ?? 0);
+  const units = (v: string) => {
+    const [whole, fraction = ""] = v.split(".");
+    return BigInt(whole + fraction.padEnd(scale, "0"));
+  };
+  const n = units(a) + units(b);
+  const digits = (n < 0n ? -n : n).toString().padStart(scale + 1, "0");
+  return (n < 0n ? "-" : "") + (scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits);
+}
+
+type SpotToken = { name: string; index: number; szDecimals: number };
+/**
+ * One spot execution. `asset` is the base token, `pair` the raw coin ("@107", "PURR/USDC"), `lot` the base's order size step.
+ * `units`: base tokens the fill moved, after a fee paid in the base (buys receive sz − fee, sells give sz + fee).
+ * `startPosition` is the base balance before the fill (the whole wallet, not this pair), so a change it shows that no fill
+ * explains came from a transfer, another pair or staking. `closedPnl` is Hyperliquid's average-cost figure, whose basis
+ * counts tokens of unknown cost, so `gross` stays null.
+ */
+function spotExecution(row: Raw, base: SpotToken, quote: SpotToken) {
+  const fill = execution(row);
+  const fee = fill.feeCurrency === base.name ? fill.fee : "0";
+  return {
+    ...fill,
+    asset: base.name,
+    pair: fill.asset,
+    quote: quote.name,
+    lot: base.szDecimals ? `0.${"1".padStart(base.szDecimals, "0")}` : "1",
+    units: addDecimal(fill.quantity, fill.side === "Buy" ? (fee.startsWith("-") ? fee.slice(1) : `-${fee}`) : fee),
+    gross: null,
+    closedPnl: fill.gross,
+  };
+}
+export type SpotExecution = ReturnType<typeof spotExecution>;
+
+/** Every spot pair's executions, resolved through spotMeta; perps rows are skipped, an unknown pair makes the read partial. */
+export async function spotHistory(user: string, endTime: number, target: HyperliquidTarget = {}, from = 0) {
+  const meta = await hyperliquidInfo<{ tokens: SpotToken[]; universe: { name: string; tokens: number[] }[] }>({ type: "spotMeta" }, target);
+  const tokens = new Map(meta.tokens.map((t) => [t.index, t]));
+  const pairs = new Map(meta.universe.map((u) => [u.name, u]));
+  return fillHistory(user, endTime, target, from, (row) => {
+    if (typeof row.coin !== "string" || !SPOT_COIN.test(row.coin)) return null;
+    const pair = pairs.get(row.coin);
+    const base = pair && tokens.get(pair.tokens[0]!);
+    const quote = pair && tokens.get(pair.tokens[1]!);
+    return base && quote ? spotExecution(row, base, quote) : undefined;
+  });
 }
 
 export function positionGap(fills: PerpExecution[]) {

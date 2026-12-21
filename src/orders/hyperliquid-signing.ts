@@ -37,7 +37,7 @@ export const floatToWire = (x: number): string => {
   return s === "-0" ? "0" : s;
 };
 
-/** A reduce-only market TP or SL attached to an entry (normalTpsl): `price` is the slippage limit once triggered. */
+/** A reduce-only market TP or SL, attached to an entry (normalTpsl) or to a Position (positionTpsl): `price` is the slippage limit once triggered. */
 export type HyperliquidTriggerInput = {
   asset: number;
   isBuy: boolean;
@@ -45,7 +45,19 @@ export type HyperliquidTriggerInput = {
   size: number;
   triggerPx: number;
   tpsl: "tp" | "sl";
+  /** Its own client order id, so the order it becomes can be told apart: "0x" + 32 hex digits. */
+  cloid?: string | undefined;
 };
+
+const triggerWire = (t: HyperliquidTriggerInput) => ({
+  a: t.asset,
+  b: t.isBuy,
+  p: floatToWire(t.price),
+  s: floatToWire(t.size),
+  r: true,
+  t: { trigger: { isMarket: true, triggerPx: floatToWire(t.triggerPx), tpsl: t.tpsl } } as object,
+  ...(t.cloid === undefined ? {} : { c: t.cloid }),
+});
 
 // Key order matters: msgpack hashes the action as built, like the official SDK's dicts.
 export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTriggerInput[] = []) => ({
@@ -60,16 +72,17 @@ export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTrigg
       t: { limit: { tif: o.tif } } as object,
       ...(o.cloid === undefined ? {} : { c: o.cloid }),
     },
-    ...triggers.map((t) => ({
-      a: t.asset,
-      b: t.isBuy,
-      p: floatToWire(t.price),
-      s: floatToWire(t.size),
-      r: true,
-      t: { trigger: { isMarket: true, triggerPx: floatToWire(t.triggerPx), tpsl: t.tpsl } },
-    })),
+    ...triggers.map(triggerWire),
   ],
   grouping: triggers.length ? "normalTpsl" : "na",
+});
+
+// A TP or SL on the open Position, sent alone: the official SDK's bulk_orders([trigger], grouping="positionTpsl")
+// (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#place-an-order).
+export const positionTpslAction = (t: HyperliquidTriggerInput) => ({
+  type: "order",
+  orders: [triggerWire(t)],
+  grouping: "positionTpsl",
 });
 
 /** A working order's whole new order, sent with its oid: a limit order's terms, or a TP/SL trigger's. */

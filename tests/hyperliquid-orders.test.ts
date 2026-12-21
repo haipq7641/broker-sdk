@@ -5,7 +5,7 @@ import { BrokerError, BrokerRejectedError } from "../src/errors.js";
 import { listBrokers } from "../src/index.js";
 import { connectTrading, LIVE_TRADING_ACKNOWLEDGEMENT, LiveTradingBlockedError } from "../src/orders.js";
 import { resolveMarket, toOrderInput } from "../src/orders/hyperliquid.js";
-import { actionHash, addressOfPrivateKey, orderAction, signL1Action } from "../src/orders/hyperliquid-signing.js";
+import { actionHash, addressOfPrivateKey, batchModifyAction, orderAction, signL1Action } from "../src/orders/hyperliquid-signing.js";
 
 // Vectors from hyperliquid-dex/hyperliquid-python-sdk tests/signing_test.py.
 const KEY = "0x0123456789012345678901234567890123456789012345678901234567890123";
@@ -114,11 +114,11 @@ describe("Hyperliquid markets and rounding", () => {
 type Call = { url: string; body: any };
 
 /** Stands in for Hyperliquid: answers info requests from `meta`/`spotMeta` and each exchange action with `exchange`. */
-const stubHyperliquid = (calls: Call[], exchange: (action: any) => unknown) =>
+const stubHyperliquid = (calls: Call[], exchange: (action: any) => unknown, more: Record<string, unknown> = {}) =>
   ((url: string | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
     calls.push({ url: String(url), body });
-    const info: Record<string, unknown> = { meta, spotMeta, allMids: { BTC: "100000", "@7": "100000" } };
+    const info: Record<string, unknown> = { meta, spotMeta, allMids: { BTC: "100000", "@7": "100000" }, ...more };
     const json = String(url).endsWith("/info") ? info[body.type] : exchange(body.action);
     return Promise.resolve(new Response(JSON.stringify(json), { status: 200 }));
   }) as typeof fetch;
@@ -327,5 +327,134 @@ describe("addressOfPrivateKey", () => {
     // Private key 1: the well-known secp256k1 test key.
     expect(addressOfPrivateKey(`0x${"0".repeat(63)}1`)).toBe("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
     expect(addressOfPrivateKey(`${"0".repeat(63)}1`)).toBe("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
+  });
+});
+
+// Vectors from the official Python SDK 0.24.1: sign_l1_action(wallet, action, None, 1700000000000, None, is_mainnet) on the action
+// its bulk_modify_orders_new builds ({"type": "batchModify", "modifies": [{"oid", "order": order_request_to_order_wire(...)}]}).
+describe("Hyperliquid modify signing", () => {
+  const NONCE = 1700000000000;
+  const limit = batchModifyAction([
+    { oid: 77, asset: 1, isBuy: true, price: 56000, size: 0.01, reduceOnly: false, type: { limit: { tif: "Gtc" } } },
+  ]);
+  const takeProfit = batchModifyAction([
+    {
+      oid: 2, asset: 1, isBuy: false, price: 68400, size: 0.01, reduceOnly: true,
+      type: { trigger: { isMarket: true, triggerPx: 72000, tpsl: "tp" } },
+    },
+  ]);
+
+  it("builds the batchModify wire format: the oid and the whole order, as the official SDK does", () => {
+    expect(limit).toEqual({
+      type: "batchModify",
+      modifies: [{ oid: 77, order: { a: 1, b: true, p: "56000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } } }],
+    });
+    expect(takeProfit.modifies[0]!.order.t).toEqual({ trigger: { isMarket: true, triggerPx: "72000", tpsl: "tp" } });
+  });
+
+  it("hashes and signs a resting limit order's new price like the official SDK", () => {
+    expect(hex(actionHash(limit, NONCE))).toBe("0xd6564d9b01716dc0bc569e026d9577ac391708884f423454c7d5f2914e49c5af");
+    expect(signL1Action(KEY, limit, NONCE, "demo")).toEqual({
+      r: "0x757b8e4691e0f534f98a9132c4de6ee94830129ffcc7755fc4792f101baac244",
+      s: "0x68fe444e6b7fe3f80fe087754ef4ea61a5643ff128b1e4fb14cd0500b28fee28",
+      v: 28,
+    });
+    expect(signL1Action(KEY, limit, NONCE, "live")).toEqual({
+      r: "0x2f1292c68ee262ff192c7db06dfcce113c9cebc2301ba6a1ec8f48fdf26b994a",
+      s: "0x2f26ec600839015f4c6b2b6ae8fc4107ab7a2829fbc5065f1c37dd64bfe1c4e1",
+      v: 28,
+    });
+  });
+
+  it("hashes and signs a take profit's new trigger price like the official SDK", () => {
+    expect(hex(actionHash(takeProfit, NONCE))).toBe("0x8e4c0433a048f25511a21c1484a6277b842b9949ae49a12fce60e5dc8d37d6b3");
+    expect(signL1Action(KEY, takeProfit, NONCE, "demo")).toEqual({
+      r: "0xa46093beaa455883ab42a0de565186cffa3d8d209ccc6b2f7a0da2b8fa4ef1d2",
+      s: "0x4d949d0cb55d5f4b9bf00b969e6ea830f31b4723a45d42114fcad92b2bcadaaa",
+      v: 27,
+    });
+    expect(signL1Action(KEY, takeProfit, NONCE, "live")).toEqual({
+      r: "0x8889ab49b0ee6c487bb89b3c1f6e585cf9a6eb4464c4f7fe9c859e8578b69b72",
+      s: "0x2f542c8a81fcb7fc127eb68858cdac72416fc6cb43938748b54302e5a2e6426a",
+      v: 27,
+    });
+  });
+});
+
+describe("connectTrading hyperliquid modifyOrder", () => {
+  const CLOID = `0x${"ab".repeat(16)}`;
+  // Trimmed frontendOpenOrders rows: a resting buy, a long's market TP and limit SL legs, a spot sell.
+  const openOrders = [
+    { coin: "BTC", side: "B", limitPx: "55000", sz: "0.004", origSz: "0.01", oid: 1, orderType: "Limit", tif: "Alo", reduceOnly: false, cloid: CLOID },
+    { coin: "BTC", side: "A", limitPx: "66500", sz: "0.01", oid: 2, orderType: "Take Profit Market", triggerPx: "70000", reduceOnly: true, tif: null },
+    { coin: "BTC", side: "A", limitPx: "49500", sz: "0.01", oid: 3, orderType: "Stop Limit", triggerPx: "50000", reduceOnly: true, tif: null },
+    { coin: "@7", side: "A", limitPx: "110000", sz: "0.5", oid: 4, orderType: "Limit", tif: "Gtc", reduceOnly: false },
+  ];
+  const modified = (oid: number) => ({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } });
+  const connect = (calls: Call[], exchange: (action: any) => unknown = () => modified(99)) =>
+    connectTrading({
+      broker: "hyperliquid",
+      credentials: { apiWalletKey: API_KEY, walletAddress: "0xmain" },
+      fetch: stubHyperliquid(calls, exchange, { frontendOpenOrders: openOrders }),
+    });
+  const actions = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/exchange")).map((c) => c.body.action);
+
+  it("moves a resting limit order to a new price in one signed batchModify: what is left, its side, flags, tif and cloid kept", async () => {
+    const calls: Call[] = [];
+    const result = await connect(calls).modifyOrder("BTC:1", { price: 56123.4 });
+    expect(actions(calls)).toEqual([
+      batchModifyAction([
+        { oid: 1, asset: 1, isBuy: true, price: 56123, size: 0.004, reduceOnly: false, type: { limit: { tif: "Alo" } }, cloid: CLOID },
+      ]),
+    ]);
+    const [exchange] = calls.filter((c) => c.url.endsWith("/exchange"));
+    expect(exchange!.body.signature).toEqual(signL1Action(API_KEY, exchange!.body.action, exchange!.body.nonce, "demo"));
+    expect(calls.find((c) => c.body.type === "frontendOpenOrders")?.body.user).toBe("0xmain");
+    // Hyperliquid gives the changed order a new oid.
+    expect(result).toEqual({ id: "BTC:99" });
+  });
+
+  it("moves a market TP's trigger with its 5% slippage limit, and a limit SL's trigger with its limit at the same distance", async () => {
+    const calls: Call[] = [];
+    const trading = connect(calls);
+    await trading.modifyOrder("BTC:2", { price: 72000 });
+    await trading.modifyOrder("BTC:3", { price: 52000 });
+    expect(actions(calls)).toEqual([
+      batchModifyAction([
+        { oid: 2, asset: 1, isBuy: false, price: 68400, size: 0.01, reduceOnly: true, type: { trigger: { isMarket: true, triggerPx: 72000, tpsl: "tp" } } },
+      ]),
+      batchModifyAction([
+        { oid: 3, asset: 1, isBuy: false, price: 51500, size: 0.01, reduceOnly: true, type: { trigger: { isMarket: false, triggerPx: 52000, tpsl: "sl" } } },
+      ]),
+    ]);
+  });
+
+  it("modifies a spot order by its pair's asset id", async () => {
+    const calls: Call[] = [];
+    await connect(calls).modifyOrder("@7:4", { price: 111111 });
+    expect(actions(calls)).toEqual([
+      batchModifyAction([{ oid: 4, asset: 10007, isBuy: false, price: 111111, size: 0.5, reduceOnly: false, type: { limit: { tif: "Gtc" } } }]),
+    ]);
+  });
+
+  it("never cancels or places: an order no longer open, a bad id or price, or no walletAddress is a rejection with nothing sent", async () => {
+    const calls: Call[] = [];
+    const trading = connect(calls);
+    for (const [id, price] of [["BTC:8", 1], ["BTC", 1], ["BTC:1", 0], ["BTC:1", Number.NaN]] as const) {
+      await expect(trading.modifyOrder(id, { price })).rejects.toBeInstanceOf(BrokerRejectedError);
+    }
+    const noWallet = connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stubHyperliquid(calls, () => modified(1)) });
+    await expect(noWallet.modifyOrder("BTC:1", { price: 1 })).rejects.toThrow("walletAddress");
+    expect(actions(calls)).toEqual([]);
+  });
+
+  it("raises Hyperliquid's refusal of the change as a BrokerRejectedError", async () => {
+    const calls: Call[] = [];
+    const err = await connect(calls, () => ok([{ error: "Cannot modify canceled or filled order" }]))
+      .modifyOrder("BTC:1", { price: 56000 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(BrokerRejectedError);
+    expect(err.message).toBe("Cannot modify canceled or filled order");
+    expect(actions(calls).map((a) => a.type)).toEqual(["batchModify"]);
   });
 });

@@ -1,10 +1,12 @@
 import { hyperliquidPost } from "../hyperliquid-reads.js";
 import { BrokerError, BrokerRejectedError, MissingCredentialsError } from "../errors.js";
 import {
+  batchModifyAction,
   cancelAction,
   orderAction,
   signL1Action,
   updateLeverageAction,
+  type HyperliquidModifyInput,
   type HyperliquidOrderInput,
   type HyperliquidTif,
   type HyperliquidTriggerInput,
@@ -39,7 +41,7 @@ import {
   - A market order is an IOC limit 5% through the mid, as Hyperliquid's own SDK does.
   - Time-in-force is gtc (default), ioc or alo; Hyperliquid has no day or fok.
   - Order.id is the composite "COIN:oid" with Hyperliquid's coin key ("BTC"
-    perp, "@7" spot), which is what cancelOrder takes back.
+    perp, "@7" spot), which is what cancelOrder and modifyOrder take back.
 */
 
 export type HyperliquidMarketType = "perp" | "spot";
@@ -80,6 +82,16 @@ export const resolveMarket = (
   const pair = base && quote !== undefined && spotMeta.universe.find((u) => u.tokens[0] === base.index && u.tokens[1] === quote);
   if (!base || !pair) throw new BrokerError("hyperliquid", `No ${coin} spot market`);
   return { asset: 10000 + pair.index, coin: pair.name, szDecimals: base.szDecimals, maxLeverage: 1, spot: true };
+};
+
+/** The market an order id's coin key names: a perp's name ("BTC") or a spot pair's ("@7"). */
+export const marketOfCoin = (coin: string, meta: HyperliquidMeta, spotMeta: HyperliquidSpotMeta): HyperliquidMarket => {
+  const perp = meta.universe.findIndex((u) => u.name === coin);
+  if (perp >= 0) return resolveMarket(coin, "perp", meta, spotMeta);
+  const pair = spotMeta.universe.find((u) => u.name === coin);
+  const base = pair && spotMeta.tokens.find((t) => t.index === pair.tokens[0]);
+  if (!pair || !base) throw new BrokerError("hyperliquid", `No Hyperliquid market ${coin}`);
+  return { asset: 10000 + pair.index, coin, szDecimals: base.szDecimals, maxLeverage: 1, spot: true };
 };
 
 export type HyperliquidOrderForm = {
@@ -157,6 +169,23 @@ export const toTriggerInputs = (
   ];
 };
 
+/**
+ * A working order (its frontendOpenOrders row) at a new `price`, all else kept: a limit order's price with what is left of it, or a
+ * TP/SL's trigger price, its limit moving with it (a market trigger's stays 5% through the trigger, as placed).
+ */
+export const toModifyInput = (m: HyperliquidMarket, row: HyperliquidOrderRow, price: number): HyperliquidModifyInput => {
+  if (!(price > 0) || !Number.isFinite(price)) throw new BrokerError("hyperliquid", "Price must be positive");
+  const isBuy = row.side === "B";
+  const orderType = row.orderType ?? "Limit";
+  const tpsl = /^Take Profit/.test(orderType) ? "tp" : /^Stop/.test(orderType) ? "sl" : undefined;
+  if (!tpsl && orderType !== "Limit") throw new BrokerError("hyperliquid", `A ${orderType} order cannot change price`);
+  const kept = { oid: row.oid, asset: m.asset, isBuy, size: Number(row.sz), reduceOnly: row.reduceOnly ?? false, cloid: row.cloid ?? undefined };
+  if (!tpsl) return { ...kept, price: roundPrice(price, m), type: { limit: { tif: TIFS[row.tif?.toLowerCase() ?? ""] ?? "Gtc" } } };
+  const isMarket = /Market$/.test(orderType);
+  const limit = isMarket ? price * (isBuy ? 1 + SLIPPAGE : 1 - SLIPPAGE) : Number(row.limitPx) + price - Number(row.triggerPx);
+  return { ...kept, price: roundPrice(limit, m), type: { trigger: { isMarket, triggerPx: roundPrice(price, m), tpsl } } };
+};
+
 export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notional"> & {
   /** Hyperliquid has no day or fok orders; "alo" is post-only. Defaults to gtc. */
   timeInForce?: TimeInForce | "alo";
@@ -177,6 +206,12 @@ export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" 
   placeOrder: (request: HyperliquidOrderRequest) => Promise<Order>;
   /** Perp only: sets the coin's margin mode (isCross false = isolated) and whole-number leverage. Any failure is a BrokerRejectedError. */
   updateLeverage: (request: { symbol: string; leverage: number; isCross: boolean }) => Promise<void>;
+  /**
+   * Hyperliquid's own change of a working order (batchModify), never a cancel and a new order: a limit order's price or a TP/SL's
+   * trigger price, its size, side and flags kept. Needs the main wallet's walletAddress to read the order. Returns the order's id now
+   * (Hyperliquid gives it a new oid). Any failure before the action, and Hyperliquid's refusal, is a BrokerRejectedError.
+   */
+  modifyOrder: (orderId: string, change: { price: number }) => Promise<{ id: string }>;
   /** An order's status by cloid ("0x" + 32 hex) or oid; needs the main wallet's walletAddress. */
   orderStatus: (id: string | number) => Promise<{ status: HyperliquidOrderStatus; order?: Order }>;
   /** Fees and the position's leverage need the main wallet's walletAddress; without it they are undefined. */
@@ -238,6 +273,16 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     return statuses;
   };
 
+  const parseOrderId = (orderId: string) => {
+    const separator = orderId.lastIndexOf(":");
+    const coin = orderId.slice(0, separator);
+    const oid = Number(orderId.slice(separator + 1));
+    if (separator <= 0 || !Number.isInteger(oid)) fail(`Hyperliquid order ids are "COIN:oid" composites (got "${orderId}")`);
+    return { coin, oid };
+  };
+  const rejection = (e: unknown) =>
+    e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
+
   const unsupported = async (): Promise<never> =>
     // shortcut: no single-order query yet; add info orderStatus when a caller needs getOrder.
     fail("Hyperliquid order queries are not supported yet");
@@ -282,7 +327,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     placeOrder: async (request) => {
       // KVN fork: nothing before the order action can place the order, so any failure there is a rejection.
       const { market, input, triggers } = await prepareOrder(request).catch((e: unknown) => {
-        throw e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
+        throw rejection(e);
       });
       const [status, ...triggerStatuses] = await send(orderAction(input, triggers));
       if (!status || typeof status !== "object") return fail("Hyperliquid returned no order status");
@@ -344,15 +389,23 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       };
     },
     cancelOrder: async (orderId) => {
-      const separator = orderId.lastIndexOf(":");
-      const coin = orderId.slice(0, separator);
-      const oid = Number(orderId.slice(separator + 1));
-      if (separator <= 0 || !Number.isInteger(oid)) fail(`Hyperliquid order ids are "COIN:oid" composites (got "${orderId}")`);
-      const [meta, spotMeta] = await markets();
-      const perp = meta.universe.findIndex((u) => u.name === coin);
-      const spot = spotMeta.universe.find((u) => u.name === coin);
-      const asset = perp >= 0 ? perp : spot ? 10000 + spot.index : fail(`No Hyperliquid market ${coin}`);
-      await send(cancelAction(asset, oid));
+      const { coin, oid } = parseOrderId(orderId);
+      await send(cancelAction(marketOfCoin(coin, ...(await markets())).asset, oid));
+    },
+    modifyOrder: async (orderId, { price }) => {
+      // KVN fork: nothing before the modify action can change the order, so any failure there is a rejection.
+      const { coin, input } = await (async () => {
+        const user = options.credentials.walletAddress?.trim();
+        if (!user) fail("Modifying a Hyperliquid order needs the main wallet's walletAddress");
+        const { coin, oid } = parseOrderId(orderId);
+        const [open, [meta, spotMeta]] = await Promise.all([info<HyperliquidOrderRow[]>("frontendOpenOrders", { user }), markets()]);
+        const row = open.find((o) => o.oid === oid && o.coin === coin) ?? fail(`Order ${orderId} is no longer open`);
+        return { coin, input: toModifyInput(marketOfCoin(coin, meta, spotMeta), row, price) };
+      })().catch((e: unknown) => {
+        throw rejection(e);
+      });
+      const [status] = await send(batchModifyAction([input]));
+      return { id: `${coin}:${status && typeof status === "object" && "resting" in status ? status.resting.oid : input.oid}` };
     },
   };
 };

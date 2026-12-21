@@ -72,6 +72,39 @@ export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTrigg
   grouping: triggers.length ? "normalTpsl" : "na",
 });
 
+/** A working order's whole new order, sent with its oid: a limit order's terms, or a TP/SL trigger's. */
+export type HyperliquidModifyInput = {
+  oid: number;
+  asset: number;
+  isBuy: boolean;
+  /** A trigger order's limit once triggered (its slippage bound when isMarket). */
+  price: number;
+  size: number;
+  reduceOnly: boolean;
+  type: { limit: { tif: HyperliquidTif } } | { trigger: { isMarket: boolean; triggerPx: number; tpsl: "tp" | "sl" } };
+  cloid?: string | undefined;
+};
+
+// Hyperliquid's own change of working orders, never a cancel and a new order; the official SDK's bulk_modify_orders_new sends this
+// shape without always_place (https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#modify-multiple-orders).
+export const batchModifyAction = (modifies: HyperliquidModifyInput[]) => ({
+  type: "batchModify",
+  modifies: modifies.map((m) => ({
+    oid: m.oid,
+    order: {
+      a: m.asset,
+      b: m.isBuy,
+      p: floatToWire(m.price),
+      s: floatToWire(m.size),
+      r: m.reduceOnly,
+      t: ("limit" in m.type
+        ? m.type
+        : { trigger: { isMarket: m.type.trigger.isMarket, triggerPx: floatToWire(m.type.trigger.triggerPx), tpsl: m.type.trigger.tpsl } }) as object,
+      ...(m.cloid === undefined ? {} : { c: m.cloid }),
+    },
+  })),
+});
+
 export const cancelAction = (asset: number, oid: number) => ({ type: "cancel", cancels: [{ a: asset, o: oid }] });
 
 export const updateLeverageAction = (asset: number, leverage: number, isCross: boolean) => ({

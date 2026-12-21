@@ -129,7 +129,7 @@ export const dnse: BrokerAdapter<DnseRaw> = {
       const equity = positions.reduce((total, position) => total + position.marketValue, balance.totalCash - balance.totalDebt);
       return {
         id, name: id, currency: "VND", environment: "paper", equity,
-        cash: balance.availableCash, positions, trades: [],
+        balance: balance.totalCash, cash: balance.availableCash, positions, trades: [],
       };
     });
   },

@@ -31,7 +31,7 @@ test("reads only the chosen DNSE Sandbox subaccount as VND and stock quantities"
   const fetch = fixture();
   const snapshot = await connect({ broker: "dnse", credentials: { ...credentials, accountNo }, fetch }).fetchSnapshot();
   expect(snapshot.accounts).toEqual([{
-    id: accountNo, name: accountNo, currency: "VND", environment: "paper", equity: 840000, cash: 300000,
+    id: accountNo, name: accountNo, currency: "VND", environment: "paper", equity: 840000, balance: 400000, cash: 300000,
     positions: [{ id: "12", symbol: "FPT", quantity: 5, marketValue: 450000, averageEntryPrice: 80000, assetClass: "equity" }],
     trades: [],
   }]);

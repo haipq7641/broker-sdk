@@ -881,3 +881,27 @@ export const binance: BrokerAdapter<BinanceRaw> = {
   fetchRaw,
   normalize,
 };
+
+/** Stable identities across read keys. Demo Futures may use an independent testnet login. */
+export async function binanceIdentities(credentials: Credentials, mode: Mode, request: typeof fetch = fetch) {
+  const { apiKey, apiSecret, futuresApiKey, futuresApiSecret } = credentials;
+  if (!apiKey || !apiSecret || (!!futuresApiKey !== !!futuresApiSecret))
+    throw new MissingCredentialsError("binance", "Supply both parts of each Binance key pair");
+  const ctx = { fetch: request, mode };
+  const spot = await futuresClient(ctx, apiKey, apiSecret, new Set(), "spot").call("/api/v3/account", { omitZeroBalances: "true" });
+  if (!spot.ok) rejectBinance("Binance", spot);
+  const { uid } = await spot.json() as { uid?: unknown };
+  if (!(typeof uid === "string" || Number.isSafeInteger(uid)) || !/^[1-9]\d*$/.test(String(uid)))
+    throw new BrokerRequestError("binance", "Unable to verify Binance UID");
+  const ids = [`spot:${uid}`];
+  if (mode === "demo" && futuresApiKey && futuresApiSecret) {
+    const res = await futuresClient(ctx, futuresApiKey, futuresApiSecret).call("/fapi/v2/balance");
+    if (!res.ok) rejectBinance("Binance futures", res);
+    const rows = await res.json() as { accountAlias?: string }[];
+    const alias = rows[0]?.accountAlias;
+    if (typeof alias !== "string" || !alias.trim() || !rows.every(row => row.accountAlias === alias))
+      throw new BrokerRequestError("binance", "Unable to verify Binance Futures account");
+    ids.push(`futures:${alias}`);
+  }
+  return ids;
+}

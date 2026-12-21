@@ -18,6 +18,7 @@
       "currency": "VND",
       "environment": "paper",
       "equity": 840000,
+      "balance": 400000,
       "cash": 300000,
       "positions": [
         { "id": "12", "symbol": "FPT", "quantity": 5, "marketValue": 450000, "averageEntryPrice": 80000, "assetClass": "equity" }

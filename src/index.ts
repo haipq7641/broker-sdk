@@ -235,3 +235,4 @@ export const listBrokers = (): BrokerInfo[] =>
       ...modesOf(id),
     };
   });
+export { binanceIdentities } from "./adapters/binance.js";

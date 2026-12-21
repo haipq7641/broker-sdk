@@ -78,6 +78,8 @@ export type Account = {
   currency: string;
   /** Total account value in `currency`. */
   equity: number;
+  /** Total cash balance before holds, when reported in the account currency. */
+  balance?: number;
   /** Cash component of equity, when the broker reports it separately. */
   cash?: number;
   /** KVN fork: the coin `cash` is held in (e.g. "USDT" on a spot account), when it is one coin rather than the account's margin pool. */

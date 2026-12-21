@@ -95,6 +95,8 @@ export type TradingConnection = {
   cancelOrder: (orderId: string) => Promise<void>;
   /** KVN fork: Binance and Hyperliquid only. */
   tradingInfo?: (target: { symbol: string }) => Promise<TradingInfo>;
+  /** KVN fork: the symbol's current price on this connection's network (a demo connection's is its test network's); Binance and Hyperliquid only. */
+  price?: (target: { symbol: string }) => Promise<number>;
 };
 
 /** Raised when credentials would reach a live account without the explicit acknowledgement. */

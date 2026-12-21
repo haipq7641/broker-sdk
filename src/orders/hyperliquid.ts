@@ -242,7 +242,7 @@ export type HyperliquidPositionTpslRequest = {
   cloid?: string;
 };
 
-export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo"> & {
+export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo" | "price"> & {
   /** Never changes leverage or margin mode; call updateLeverage for that. */
   placeOrder: (request: HyperliquidOrderRequest) => Promise<Order>;
   /** Perp only: sets the coin's margin mode (isCross false = isolated) and whole-number leverage. Any failure is a BrokerRejectedError. */
@@ -263,6 +263,8 @@ export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" 
   orderStatus: (id: string | number) => Promise<{ status: HyperliquidOrderStatus; order?: Order }>;
   /** Fees and the position's leverage need the main wallet's walletAddress; without it they are undefined. */
   tradingInfo: (target: { symbol: string; marketType?: HyperliquidMarketType }) => Promise<TradingInfo>;
+  /** KVN fork: the market's mid (allMids) on this connection's network, the price a market order's TP/SL is checked against. */
+  price: (target: { symbol: string; marketType?: HyperliquidMarketType }) => Promise<number>;
 };
 
 // The coin's leverage setting, reported with or without a position.
@@ -460,6 +462,17 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
         takerFee: asFiniteNumber(market.spot ? fees?.userSpotCrossRate : fees?.userCrossRate),
         makerFee: asFiniteNumber(market.spot ? fees?.userSpotAddRate : fees?.userAddRate),
       };
+    },
+    price: async ({ symbol, marketType = "perp" }) => {
+      // A perp's coin is its name; a spot pair's "@index" differs between testnet and mainnet, so only spot reads spotMeta (weight 20).
+      // shortcut: spot reads spotMeta on every call; cache the pair's coin per network if spot polling nears Hyperliquid's rate limit.
+      const [mids, spotMeta] = await Promise.all([
+        info<Record<string, string>>("allMids"),
+        marketType === "spot" ? info<HyperliquidSpotMeta>("spotMeta") : undefined,
+      ]);
+      const coin = spotMeta ? resolveMarket(symbol, "spot", { universe: [] }, spotMeta).coin : symbol;
+      const mid = asFiniteNumber(mids[coin]);
+      return mid !== undefined && mid > 0 ? mid : fail(`No ${symbol} ${marketType} price on Hyperliquid`);
     },
     cancelOrder: async (orderId) => {
       const { coin, oid } = parseOrderId(orderId);

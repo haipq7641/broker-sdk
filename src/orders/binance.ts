@@ -143,6 +143,19 @@ export const binanceSignedCall = (config: {
   };
 };
 
+/** KVN fork: the last price of `symbol` from Binance's public ticker at `url`, unsigned: it reads no account. */
+export const binanceTickerPrice = async (
+  url: string,
+  symbol: string,
+  { mode, fetch = globalThis.fetch }: Pick<BinanceTradingOptions, "mode" | "fetch">,
+): Promise<number> => {
+  const response = await fetch(`${url}?symbol=${encodeURIComponent(symbol.toUpperCase())}`);
+  if (!response.ok) rejectResponse("binance", mode === "live" ? "Binance" : "Binance testnet", response);
+  const price = asFiniteNumber(((await response.json()) as { price?: string }).price);
+  if (price === undefined || !(price > 0)) throw new BrokerError("binance", `No ${symbol} price on Binance`);
+  return price;
+};
+
 export const connectBinanceTrading = (options: BinanceTradingOptions): TradingConnection => {
   const apiKey = options.credentials.apiKey?.trim();
   const apiSecret = options.credentials.apiSecret?.trim();
@@ -200,6 +213,7 @@ export const connectBinanceTrading = (options: BinanceTradingOptions): TradingCo
       };
       return { takerFee: rate("taker"), makerFee: rate("maker") };
     },
+    price: ({ symbol }) => binanceTickerPrice(`${host}/api/v3/ticker/price`, symbol, options),
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/api/v3/order", { symbol, ...idParam(idPart) });

@@ -2,7 +2,7 @@ import { asFiniteNumber } from "../adapters/http.js";
 import { BrokerError } from "../errors.js";
 import { listBinanceOrders } from "./binance-history.js";
 import { hostFor } from "../modes.js";
-import { binanceSignedCall, idParam, normalizeBinanceOrder, splitOrderId, type BinanceTradingOptions } from "./binance.js";
+import { binanceSignedCall, binanceTickerPrice, idParam, normalizeBinanceOrder, splitOrderId, type BinanceTradingOptions } from "./binance.js";
 import { validateOrderRequest, type Order, type OrderRequest, type TradingConnection } from "./types.js";
 
 /*
@@ -36,7 +36,8 @@ const normalize = (raw: FuturesOrderRow): Order =>
 export const connectBinanceFuturesTrading = (
   options: BinanceTradingOptions & { apiKey: string; apiSecret: string },
 ): TradingConnection => {
-  const call = binanceSignedCall({ ...options, host: hostFor("binance", "futures", options.mode) });
+  const host = hostFor("binance", "futures", options.mode);
+  const call = binanceSignedCall({ ...options, host });
 
   return {
     broker: "binance",
@@ -94,6 +95,7 @@ export const connectBinanceFuturesTrading = (
         makerFee: asFiniteNumber(fees?.makerCommissionRate),
       };
     },
+    price: ({ symbol }) => binanceTickerPrice(`${host}/fapi/v1/ticker/price`, symbol, options),
     cancelOrder: async (orderId) => {
       const { symbol, idPart } = splitOrderId(orderId);
       await call<unknown>("DELETE", "/fapi/v1/order", { symbol, ...idParam(idPart) });

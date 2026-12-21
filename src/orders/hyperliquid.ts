@@ -4,6 +4,7 @@ import {
   batchModifyAction,
   cancelAction,
   orderAction,
+  positionTpslAction,
   signL1Action,
   updateLeverageAction,
   type HyperliquidModifyInput,
@@ -143,7 +144,12 @@ export const toTriggerInputs = (
   m: HyperliquidMarket,
   entry: HyperliquidOrderInput,
   reference: number | undefined,
-  { takeProfit, stopLoss }: { takeProfit?: number | undefined; stopLoss?: number | undefined },
+  {
+    takeProfit,
+    stopLoss,
+    takeProfitCloid,
+    stopLossCloid,
+  }: { takeProfit?: number | undefined; stopLoss?: number | undefined; takeProfitCloid?: string | undefined; stopLossCloid?: string | undefined },
 ): HyperliquidTriggerInput[] => {
   if (takeProfit === undefined && stopLoss === undefined) return [];
   if (m.spot) throw new BrokerError("hyperliquid", "Take profit and stop loss are for perp orders only");
@@ -155,19 +161,29 @@ export const toTriggerInputs = (
     throw new BrokerError("hyperliquid", `Take profit must be ${long ? "above" : "below"} the entry price for ${side}`);
   if (stopLoss !== undefined && !(long ? stopLoss < reference : stopLoss > reference))
     throw new BrokerError("hyperliquid", `Stop loss must be ${long ? "below" : "above"} the entry price for ${side}`);
-  const trigger = (px: number, tpsl: "tp" | "sl"): HyperliquidTriggerInput => ({
-    asset: entry.asset,
-    isBuy: !long,
-    price: roundPrice(px * (long ? 1 - SLIPPAGE : 1 + SLIPPAGE), m),
-    size: entry.size,
-    triggerPx: roundPrice(px, m),
-    tpsl,
-  });
   return [
-    ...(takeProfit === undefined ? [] : [trigger(takeProfit, "tp")]),
-    ...(stopLoss === undefined ? [] : [trigger(stopLoss, "sl")]),
+    ...(takeProfit === undefined ? [] : [toTrigger(m, !long, entry.size, takeProfit, "tp", takeProfitCloid)]),
+    ...(stopLoss === undefined ? [] : [toTrigger(m, !long, entry.size, stopLoss, "sl", stopLossCloid)]),
   ];
 };
+
+/** A reduce-only market TP or SL closing on side `isBuy`: limit 5% through the trigger. */
+const toTrigger = (
+  m: HyperliquidMarket,
+  isBuy: boolean,
+  size: number,
+  px: number,
+  tpsl: "tp" | "sl",
+  cloid: string | undefined,
+): HyperliquidTriggerInput => ({
+  asset: m.asset,
+  isBuy,
+  price: roundPrice(px * (isBuy ? 1 + SLIPPAGE : 1 - SLIPPAGE), m),
+  size,
+  triggerPx: roundPrice(px, m),
+  tpsl,
+  ...(cloid === undefined ? {} : { cloid }),
+});
 
 /**
  * A working order (its frontendOpenOrders row) at a new `price`, all else kept: a limit order's price with what is left of it, or a
@@ -199,6 +215,23 @@ export type HyperliquidOrderRequest = Omit<OrderRequest, "timeInForce" | "notion
   takeProfit?: number;
   /** Perp only: a reduce-only market stop loss at this trigger price, sent with the entry (normalTpsl). */
   stopLoss?: number;
+  /** The take profit leg's own client order id ("0x" + 32 hex): Hyperliquid answers a leg without an oid, so this is how its order is found. */
+  takeProfitCloid?: string;
+  /** The stop loss leg's own client order id ("0x" + 32 hex). */
+  stopLossCloid?: string;
+};
+
+/** A TP or SL on the open perp Position (positionTpsl): one reduce-only market trigger closing `size` on `side`. */
+export type HyperliquidPositionTpslRequest = {
+  symbol: string;
+  /** The side that closes the Position: sell for a long, buy for a short. */
+  side: "buy" | "sell";
+  /** The Position's size: reduce-only never lets it close more. */
+  size: number;
+  tpsl: "tp" | "sl";
+  triggerPrice: number;
+  /** "0x" + 32 hex digits. */
+  cloid?: string;
 };
 
 export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" | "tradingInfo"> & {
@@ -212,6 +245,12 @@ export type HyperliquidTradingConnection = Omit<TradingConnection, "placeOrder" 
    * (Hyperliquid gives it a new oid). Any failure before the action, and Hyperliquid's refusal, is a BrokerRejectedError.
    */
   modifyOrder: (orderId: string, change: { price: number }) => Promise<{ id: string }>;
+  /**
+   * A take profit or stop loss on the open perp Position, sent alone with grouping positionTpsl. The trigger must be on the right side
+   * of the current price (a long's TP above, SL below). `id` is left out when Hyperliquid answers without an oid. Any failure before
+   * the action, and Hyperliquid's refusal, is a BrokerRejectedError.
+   */
+  placePositionTpsl: (request: HyperliquidPositionTpslRequest) => Promise<{ id?: string }>;
   /** An order's status by cloid ("0x" + 32 hex) or oid; needs the main wallet's walletAddress. */
   orderStatus: (id: string | number) => Promise<{ status: HyperliquidOrderStatus; order?: Order }>;
   /** Fees and the position's leverage need the main wallet's walletAddress; without it they are undefined. */
@@ -304,7 +343,8 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
     validateOrderRequest("hyperliquid", rest, { notional: false });
     const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
     const [meta, spotMeta] = await markets();
-    if (request.cloid !== undefined && !CLOID.test(request.cloid)) fail(`A cloid is "0x" + 32 hex digits (got "${request.cloid}")`);
+    for (const cloid of [request.cloid, request.takeProfitCloid, request.stopLossCloid])
+      if (cloid !== undefined && !CLOID.test(cloid)) fail(`A cloid is "0x" + 32 hex digits (got "${cloid}")`);
     const market = resolveMarket(request.symbol, request.marketType ?? "perp", meta, spotMeta);
     const mid = request.type === "market" ? Number((await info<Record<string, string>>("allMids"))[market.coin]) : undefined;
     const input = toOrderInput(market, {
@@ -363,6 +403,29 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       } catch (e) {
         throw e instanceof BrokerRejectedError ? e : new BrokerRejectedError("hyperliquid", e instanceof Error ? e.message : String(e), { cause: e });
       }
+    },
+    placePositionTpsl: async ({ symbol, side, size, tpsl, triggerPrice, cloid }) => {
+      // KVN fork: nothing before the order action can place the order, so any failure there is a rejection.
+      const { market, trigger } = await (async () => {
+        if (cloid !== undefined && !CLOID.test(cloid)) fail(`A cloid is "0x" + 32 hex digits (got "${cloid}")`);
+        if (!(triggerPrice > 0) || !Number.isFinite(triggerPrice)) fail("Trigger price must be positive");
+        const [meta, spotMeta] = await markets();
+        const market = resolveMarket(symbol, "perp", meta, spotMeta);
+        const lot = 10 ** market.szDecimals;
+        const sized = Math.floor(size * lot + 1e-9) / lot;
+        if (!(sized > 0)) fail(`Size is below ${1 / lot}`);
+        // A trigger already past the price would fire at once: the User meant a level still ahead.
+        const mid = Number((await info<Record<string, string>>("allMids"))[market.coin]);
+        const long = side === "sell";
+        const above = (tpsl === "tp") === long;
+        if (!(above ? triggerPrice > mid : triggerPrice < mid))
+          fail(`${tpsl === "tp" ? "Take profit" : "Stop loss"} must be ${above ? "above" : "below"} the current price for ${long ? "a long" : "a short"}`);
+        return { market, trigger: toTrigger(market, side === "buy", sized, triggerPrice, tpsl, cloid) };
+      })().catch((e: unknown) => {
+        throw rejection(e);
+      });
+      const [status] = await send(positionTpslAction(trigger));
+      return status && typeof status === "object" && "resting" in status ? { id: `${market.coin}:${status.resting.oid}` } : {};
     },
     orderStatus: async (id) => {
       const user = options.credentials.walletAddress?.trim();

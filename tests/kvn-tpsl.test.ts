@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { BrokerRejectedError } from "../src/errors.js";
 import { connectTrading } from "../src/orders.js";
-import { signL1Action } from "../src/orders/hyperliquid-signing.js";
+import { actionHash, orderAction, positionTpslAction, signL1Action } from "../src/orders/hyperliquid-signing.js";
 
 // KVN fork: TP/SL attached to a Hyperliquid perp order, sent as one normalTpsl action.
 
@@ -131,5 +131,118 @@ describe("Hyperliquid TP/SL", () => {
       symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000, takeProfit: 110000,
     });
     expect(order.warning).toBeUndefined();
+  });
+});
+
+// KVN fork: a TP or SL on an open perp Position, one reduce-only trigger sent alone with grouping positionTpsl.
+// Vectors from the official Python SDK 0.24.1: sign_l1_action(wallet, action, None, 1700000000000, None, is_mainnet) on
+// order_wires_to_order_action([order_request_to_order_wire(...)], None, "positionTpsl"), as its bulk_orders(..., grouping=...) builds it.
+describe("Hyperliquid position TP/SL", () => {
+  const KEY = "0x0123456789012345678901234567890123456789012345678901234567890123";
+  const hex = (b: Uint8Array) => `0x${Buffer.from(b).toString("hex")}`;
+  const NONCE = 1700000000000;
+  const C1 = "0x0123456789abcdef0123456789abcdef";
+  const C2 = "0xfedcba9876543210fedcba9876543210";
+  const tp = positionTpslAction({ asset: 1, isBuy: false, price: 104500, size: 0.01, triggerPx: 110000, tpsl: "tp", cloid: C1 });
+
+  it("builds the positionTpsl wire format and signs it like the official SDK", () => {
+    expect(tp).toEqual({
+      type: "order",
+      orders: [{ a: 1, b: false, p: "104500", s: "0.01", r: true, t: { trigger: { isMarket: true, triggerPx: "110000", tpsl: "tp" } }, c: C1 }],
+      grouping: "positionTpsl",
+    });
+    expect(hex(actionHash(tp, NONCE))).toBe("0x886c792b7e6c05655c0bbc25b6d33490768c451cb4196e26972b02435f3df82a");
+    expect(signL1Action(KEY, tp, NONCE, "demo")).toEqual({
+      r: "0x4dffa43abc9ca809affeeb3a6440df1eaac1c7ba3d90cdbeb8e9a854ac0d9e72",
+      s: "0x442ac07091e88ba1cbfe1d43768c2274e4339e3ae995a2e1ff3bc06f9e1ab040",
+      v: 28,
+    });
+    expect(signL1Action(KEY, tp, NONCE, "live")).toEqual({
+      r: "0xecc247f1a7862c5952a27b4f9a8d7ac1709f0374f189238740a25db5518d9a17",
+      s: "0x6fed005eba94bbea8ab29247d4178c80c36d14a216d46637fd2712b93d540903",
+      v: 27,
+    });
+  });
+
+  it("puts a TP/SL leg's own cloid after t, like the official SDK, so its order can be told apart once it rests", () => {
+    const action = orderAction({ asset: 1, isBuy: true, price: 100000, size: 0.01, reduceOnly: false, tif: "Gtc" }, [
+      { asset: 1, isBuy: false, price: 90250, size: 0.01, triggerPx: 95000, tpsl: "sl", cloid: C2 },
+    ]);
+    expect(Object.keys(action.orders[1]!)).toEqual(["a", "b", "p", "s", "r", "t", "c"]);
+    expect(hex(actionHash(action, NONCE))).toBe("0x368c44ce3558e333ddac759e74401085a8641de00a9a17f7ed0983bd4c6b5449");
+    expect(signL1Action(KEY, action, NONCE, "demo")).toEqual({
+      r: "0x7a2a05cff665b438767a1ff387517d4f76828bb55513b3f9b8d090ca97e8ef02",
+      s: "0x6fea80ad14a0836a89d284cf50d5535a7fd08f49089eedaf2f019b0069f7d55d",
+      v: 28,
+    });
+  });
+
+  it("placeOrder sends the takeProfitCloid and stopLossCloid on their legs, and refuses a malformed one before sending", async () => {
+    const calls: Call[] = [];
+    const trading = connect(calls);
+    await trading.placeOrder({
+      symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000,
+      takeProfit: 110000, stopLoss: 95000, takeProfitCloid: C1, stopLossCloid: C2,
+    });
+    const [action] = exchangeActions(calls);
+    expect(action.orders.map((o: { c?: string }) => o.c)).toEqual([undefined, C1, C2]);
+    await expect(
+      trading.placeOrder({ symbol: "BTC", side: "buy", type: "limit", quantity: 0.01, limitPrice: 100000, stopLoss: 95000, stopLossCloid: "0x1" }),
+    ).rejects.toBeInstanceOf(BrokerRejectedError);
+    expect(exchangeActions(calls)).toHaveLength(1);
+  });
+
+  const position = (calls: Call[], statuses: unknown[] = [{ resting: { oid: 31 } }]) =>
+    connectTrading({ broker: "hyperliquid", credentials: { apiWalletKey: API_KEY }, fetch: stub(calls, () => ok(statuses)) });
+
+  it("places a long's take profit as one reduce-only market trigger sized as asked, 5% slippage, grouping positionTpsl", async () => {
+    const calls: Call[] = [];
+    const placed = await position(calls).placePositionTpsl({
+      symbol: "BTC", side: "sell", size: 0.01, tpsl: "tp", triggerPrice: 110000, cloid: C1,
+    });
+    // This file's meta lists BTC first: asset 0.
+    expect(exchangeActions(calls)).toEqual([positionTpslAction({ asset: 0, isBuy: false, price: 104500, size: 0.01, triggerPx: 110000, tpsl: "tp", cloid: C1 })]);
+    const [sent] = calls.filter((c) => c.url.endsWith("/exchange"));
+    expect(sent!.body.signature).toEqual(signL1Action(API_KEY, sent!.body.action, sent!.body.nonce, "demo"));
+    expect(placed).toEqual({ id: "BTC:31" });
+  });
+
+  it("places a short's stop loss above the price; an answer without an oid leaves the id out", async () => {
+    const calls: Call[] = [];
+    const placed = await position(calls, ["waitingForTrigger"]).placePositionTpsl({
+      symbol: "BTC", side: "buy", size: 0.012345678, tpsl: "sl", triggerPrice: 104000.4,
+    });
+    expect(exchangeActions(calls)).toEqual([
+      positionTpslAction({ asset: 0, isBuy: true, price: 109200, size: 0.01234, triggerPx: 104000, tpsl: "sl" }),
+    ]);
+    expect(placed).toEqual({});
+  });
+
+  it("refuses with nothing sent: a trigger on the wrong side of the price, spot, a bad size or cloid", async () => {
+    const calls: Call[] = [];
+    const trading = position(calls);
+    const base = { symbol: "BTC", side: "sell", size: 0.01, tpsl: "tp", triggerPrice: 110000 } as const;
+    for (const [request, message] of [
+      [{ ...base, triggerPrice: 99000 }, "Take profit must be above the current price for a long"],
+      [{ ...base, tpsl: "sl" }, "Stop loss must be below the current price for a long"],
+      [{ ...base, side: "buy" }, "Take profit must be below the current price for a short"],
+      [{ ...base, side: "buy", tpsl: "sl", triggerPrice: 99000 }, "Stop loss must be above the current price for a short"],
+      [{ ...base, symbol: "@7" }, "No @7 perp market"],
+      [{ ...base, size: 0.000001 }, "Size is below"],
+      [{ ...base, cloid: "0x1" }, "cloid"],
+    ] as const) {
+      await expect(trading.placePositionTpsl(request)).rejects.toThrow(message);
+      await expect(trading.placePositionTpsl(request)).rejects.toBeInstanceOf(BrokerRejectedError);
+    }
+    expect(exchangeActions(calls)).toEqual([]);
+  });
+
+  it("raises Hyperliquid's refusal as a BrokerRejectedError", async () => {
+    const calls: Call[] = [];
+    const err = await position(calls, [{ error: "Reduce only order would increase position." }])
+      .placePositionTpsl({ symbol: "BTC", side: "sell", size: 0.01, tpsl: "sl", triggerPrice: 95000 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(BrokerRejectedError);
+    expect(err.message).toBe("Reduce only order would increase position.");
   });
 });

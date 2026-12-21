@@ -27,6 +27,8 @@ export type HyperliquidOrderInput = {
   tif: HyperliquidTif;
   /** Client order id: "0x" + 32 hex digits (128 bits). */
   cloid?: string | undefined;
+  /** KVN fork: a stop-market entry's trigger price; it goes out as a market "sl" trigger and `tif` is unused. */
+  triggerPx?: number | undefined;
 };
 
 /** Same as the SDK's float_to_wire: at most 8 decimals, no trailing zeros. */
@@ -69,7 +71,9 @@ export const orderAction = (o: HyperliquidOrderInput, triggers: HyperliquidTrigg
       p: floatToWire(o.price),
       s: floatToWire(o.size),
       r: o.reduceOnly,
-      t: { limit: { tif: o.tif } } as object,
+      t: (o.triggerPx === undefined
+        ? { limit: { tif: o.tif } }
+        : { trigger: { isMarket: true, triggerPx: floatToWire(o.triggerPx), tpsl: "sl" } }) as object,
       ...(o.cloid === undefined ? {} : { c: o.cloid }),
     },
     ...triggers.map(triggerWire),

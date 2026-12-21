@@ -97,9 +97,9 @@ export const marketOfCoin = (coin: string, meta: HyperliquidMeta, spotMeta: Hype
 
 export type HyperliquidOrderForm = {
   side: "buy" | "sell";
-  type: "limit" | "market";
+  type: "limit" | "market" | "stop";
   size: number;
-  /** Limit only. */
+  /** Limit: the limit price. Stop: the trigger price. */
   price?: number | undefined;
   /** Market only: the mid the 5% slippage is applied to. */
   mid?: number | undefined;
@@ -119,7 +119,12 @@ const roundPrice = (px: number, m: HyperliquidMarket) =>
 
 export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): HyperliquidOrderInput => {
   const isBuy = f.side === "buy";
-  const raw = f.type === "market" ? (f.mid ?? Number.NaN) * (isBuy ? 1 + SLIPPAGE : 1 - SLIPPAGE) : (f.price ?? Number.NaN);
+  const stop = f.type === "stop";
+  if (stop && m.spot) throw new BrokerError("hyperliquid", "Stop orders are for perp markets only");
+  if (stop && !(f.price! > 0)) throw new BrokerError("hyperliquid", "Price must be positive");
+  // A stop triggers a market order: its limit is 5% through the trigger price, like a market order's through the mid.
+  const through = f.type === "market" ? f.mid : stop ? f.price : undefined;
+  const raw = through !== undefined ? through * (isBuy ? 1 + SLIPPAGE : 1 - SLIPPAGE) : (f.price ?? Number.NaN);
   if (!(raw > 0)) throw new BrokerError("hyperliquid", "Price must be positive");
   // Round size down so the order never exceeds what was asked.
   const lot = 10 ** m.szDecimals;
@@ -133,6 +138,7 @@ export const toOrderInput = (m: HyperliquidMarket, f: HyperliquidOrderForm): Hyp
     reduceOnly: !m.spot && f.reduceOnly,
     tif: f.type === "market" ? "Ioc" : f.tif,
     ...(f.cloid === undefined ? {} : { cloid: f.cloid }),
+    ...(stop ? { triggerPx: roundPrice(f.price!, m) } : {}),
   };
 };
 
@@ -153,6 +159,8 @@ export const toTriggerInputs = (
 ): HyperliquidTriggerInput[] => {
   if (takeProfit === undefined && stopLoss === undefined) return [];
   if (m.spot) throw new BrokerError("hyperliquid", "Take profit and stop loss are for perp orders only");
+  // Testnet answers a stop with normalTpsl legs "Main order cannot be trigger order." (2026-12-21).
+  if (entry.triggerPx !== undefined) throw new BrokerError("hyperliquid", "Hyperliquid takes no take profit or stop loss with a stop order");
   if (reference === undefined || !Number.isFinite(reference))
     throw new BrokerError("hyperliquid", "No entry price to check take profit and stop loss against");
   const long = entry.isBuy;
@@ -340,7 +348,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
 
   const prepareOrder = async (request: HyperliquidOrderRequest) => {
     const { timeInForce, ...rest } = request;
-    validateOrderRequest("hyperliquid", rest, { notional: false });
+    validateOrderRequest("hyperliquid", rest, { notional: false, stop: true });
     const tif = TIFS[timeInForce ?? "gtc"] ?? fail("Hyperliquid supports only gtc, ioc, or alo time-in-force");
     const [meta, spotMeta] = await markets();
     for (const cloid of [request.cloid, request.takeProfitCloid, request.stopLossCloid])
@@ -351,13 +359,14 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
       side: request.side,
       type: request.type,
       size: request.quantity!,
-      price: request.limitPrice,
+      price: request.type === "stop" ? request.stopPrice : request.limitPrice,
       mid,
       tif,
       reduceOnly: request.reduceOnly ?? false,
       cloid: request.cloid,
     });
-    const triggers = toTriggerInputs(market, input, request.type === "market" ? mid : request.limitPrice, request);
+    const reference = request.type === "market" ? mid : request.type === "stop" ? input.triggerPx : request.limitPrice;
+    const triggers = toTriggerInputs(market, input, reference, request);
     return { market, input, triggers };
   };
 
@@ -387,6 +396,7 @@ export const connectHyperliquidTrading = (options: HyperliquidTradingOptions): H
         status: filled ? "filled" : "open",
         quantity: input.size,
         ...(request.type === "limit" ? { limitPrice: input.price } : {}),
+        ...(request.type === "stop" ? { stopPrice: input.triggerPx! } : {}),
         filledQuantity: filled ? Number(filled.totalSz) : 0,
         ...(filled ? { filledAvgPrice: Number(filled.avgPx) } : {}),
         submittedAt: new Date().toISOString(),

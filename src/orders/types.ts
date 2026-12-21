@@ -7,7 +7,8 @@ import { BrokerError } from "../errors.js";
 */
 
 export type OrderSide = "buy" | "sell";
-export type OrderType = "market" | "limit";
+/** KVN fork: "stop" is a stop-market entry, Hyperliquid perp only; other brokers refuse it. */
+export type OrderType = "market" | "limit" | "stop";
 export type TimeInForce = "day" | "gtc" | "ioc" | "fok";
 export type OrderStatus =
   | "open"
@@ -31,6 +32,8 @@ export type OrderRequest = {
   notional?: number;
   /** Required for limit orders. */
   limitPrice?: number;
+  /** KVN fork: required for stop orders, which take no limitPrice: the price that triggers a market order. */
+  stopPrice?: number;
   /** Defaults to "day". */
   timeInForce?: TimeInForce;
   /**
@@ -50,6 +53,8 @@ export type Order = {
   quantity?: number;
   notional?: number;
   limitPrice?: number;
+  /** KVN fork: a stop order's trigger price. */
+  stopPrice?: number;
   filledQuantity: number;
   filledAvgPrice?: number;
   submittedAt?: string;
@@ -104,8 +109,14 @@ export class LiveTradingBlockedError extends BrokerError {
 export const validateOrderRequest = (
   broker: string,
   request: OrderRequest,
-  capabilities: { notional: boolean },
+  capabilities: { notional: boolean; stop?: boolean },
 ): void => {
+  if (request.type === "stop") {
+    if (!capabilities.stop) throw new BrokerError(broker, `${broker} does not support stop orders`);
+    if (request.stopPrice === undefined || !(request.stopPrice > 0) || !Number.isFinite(request.stopPrice))
+      throw new BrokerError(broker, "stop orders need a positive stopPrice");
+    if (request.limitPrice !== undefined) throw new BrokerError(broker, "stop orders take a stopPrice, not a limitPrice");
+  }
   const hasQuantity = request.quantity !== undefined;
   const hasNotional = request.notional !== undefined;
   if (hasNotional && !capabilities.notional) {

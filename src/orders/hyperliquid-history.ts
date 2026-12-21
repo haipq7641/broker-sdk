@@ -33,20 +33,22 @@ export const toHyperliquidOrder = (o: HyperliquidOrderRow, status?: OrderStatus)
   const quantity = Number(o.origSz ?? o.sz);
   const filledQuantity = Math.round((quantity - Number(o.sz)) * 1e8) / 1e8;
   // The SDK sends market orders as IOC limits; their limitPx is only the slippage bound.
-  const market = /market/i.test(o.orderType ?? "") || o.tif === "Ioc" || o.tif === "FrontendMarket";
   const trigger = triggerOf(o);
+  // KVN fork: a trigger that does not reduce is a stop entry ("Stop Market"), not a TP/SL leg.
+  const stop = trigger !== undefined && o.reduceOnly === false;
+  const market = !stop && (/market/i.test(o.orderType ?? "") || o.tif === "Ioc" || o.tif === "FrontendMarket");
   return {
     id: `${o.coin}:${o.oid}`,
     ...(o.cloid ? { clientOrderId: o.cloid } : {}),
     symbol: o.coin,
     side: o.side === "B" ? "buy" : "sell",
-    type: market ? "market" : "limit",
+    type: stop ? "stop" : market ? "market" : "limit",
     status: status ?? (filledQuantity > 0 ? "partially_filled" : "open"),
     quantity,
-    ...(market ? {} : { limitPrice: Number(o.limitPx) }),
+    ...(stop ? { stopPrice: Number(o.triggerPx) } : market ? {} : { limitPrice: Number(o.limitPx) }),
     filledQuantity,
     ...(o.reduceOnly !== undefined ? { reduceOnly: o.reduceOnly } : {}),
-    ...(trigger ? { trigger } : {}),
+    ...(trigger && !stop ? { trigger } : {}),
     ...(o.timestamp ? { submittedAt: new Date(o.timestamp).toISOString() } : {}),
   };
 };

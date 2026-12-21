@@ -29,6 +29,8 @@ export type Position = {
   /** Average entry price per unit in the account's `currency`, when reported. */
   averageEntryPrice?: number;
   assetClass?: AssetClass;
+  /** KVN fork: the price the broker liquidates the position at, when it reports one (a perp with enough cross margin has none). */
+  liquidationPrice?: number;
   /**
    * Which of two positions held at once on one symbol this is, only when the
    * broker keeps them apart (Binance hedge mode). Absent when they net.

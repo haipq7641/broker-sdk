@@ -44,6 +44,8 @@ type BinanceFuturesPosition = {
   updateTime?: number;
   entryPrice?: string;
   notional?: string;
+  /** KVN fork: "0" when the position has no liquidation price. */
+  liquidationPrice?: string;
 };
 
 type BinanceFuturesTrade = {
@@ -153,6 +155,7 @@ const futuresPositions = (rows: BinanceFuturesPosition[]): Position[] => {
     if (!row.symbol || quantity === undefined || quantity === 0) continue;
     const marketValue = asFiniteNumber(row.notional);
     const averageEntryPrice = asFiniteNumber(row.entryPrice);
+    const liquidationPrice = asFiniteNumber(row.liquidationPrice);
     const positionSide = HEDGE_SIDES[row.positionSide ?? ""];
     positions.push({
       symbol: row.symbol,
@@ -160,6 +163,7 @@ const futuresPositions = (rows: BinanceFuturesPosition[]): Position[] => {
       ...(marketValue !== undefined ? { marketValue } : {}),
       ...(averageEntryPrice ? { averageEntryPrice } : {}),
       assetClass: "futures",
+      ...(liquidationPrice ? { liquidationPrice } : {}),
       ...(positionSide ? { positionSide } : {}),
     });
   }

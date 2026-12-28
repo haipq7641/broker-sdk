@@ -37,14 +37,39 @@ export const hyperliquidInfo = <T>(body: object, target: HyperliquidTarget = {})
 // biome-ignore lint/suspicious/noExplicitAny: exchange JSON
 type Raw = Record<string, any>;
 
+/** One funding payment of `userFunding`: `usdc` is negative when the user paid it, `szi` the signed Position it was charged on. */
+export type HyperliquidFunding = { time: number; hash: string; delta: { type: "funding"; coin: string; usdc: string; szi: string; fundingRate: string } & Raw };
+
+// The most rows Hyperliquid answers a time range with, oldest first.
+const FILLS_PAGE = 2000;
+const FUNDING_PAGE = 500;
+
 /** The named /info reads, bound to one target. */
 export const hyperliquidReads = (target: HyperliquidTarget = {}) => {
   const info = <T = Raw>(body: object) => hyperliquidInfo<T>(body, target);
+  /** Every row of a time range. A full page may end between rows of one time, so the next starts at that time and drops the rows both hold. */
+  const paged = async <T extends { time: number }>(body: { startTime: number } & Raw, limit: number, idOf: (row: T) => string) => {
+    const out: T[] = [];
+    for (let { startTime } = body; ; ) {
+      const page = await info<T[]>({ ...body, startTime });
+      const had = new Set(out.filter((r) => r.time === startTime).map(idOf));
+      out.push(...page.filter((r) => r.time !== startTime || !had.has(idOf(r))));
+      if (page.length < limit) return out;
+      const last = page.at(-1)!.time;
+      if (last <= startTime) throw Error(`Hyperliquid has more than ${limit} ${body.type} rows at ${startTime}`);
+      startTime = last;
+    }
+  };
   return {
     clearinghouseState: (user: string) => info({ type: "clearinghouseState", user }),
     spotClearinghouseState: (user: string) => info({ type: "spotClearinghouseState", user }),
     activeAssetData: (user: string, coin: string) => info({ type: "activeAssetData", user, coin }),
-    userFillsByTime: (user: string, startTime: number) => info<Raw[]>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }),
+    /** Every fill since `startTime`, oldest first; Hyperliquid keeps the user's newest 10000 only. */
+    userFillsByTime: (user: string, startTime: number) =>
+      paged<{ time: number } & Raw>({ type: "userFillsByTime", user, startTime, aggregateByTime: false }, FILLS_PAGE, (f) => `${f.tid}:${f.oid}`),
+    /** Every funding payment of the user, all coins, in [startTime, endTime], oldest first: one row an hour for each open perp Position. */
+    userFunding: (user: string, startTime: number, endTime: number) =>
+      paged<HyperliquidFunding>({ type: "userFunding", user, startTime, endTime }, FUNDING_PAGE, (f) => f.delta.coin),
     userAbstraction: (user: string) => info<unknown>({ type: "userAbstraction", user }),
     userRole: (user: string) => info<{ role?: string; data?: { user?: string } }>({ type: "userRole", user }),
     /** The API Wallets `user` approved; each signs until `validUntil` (ms). */

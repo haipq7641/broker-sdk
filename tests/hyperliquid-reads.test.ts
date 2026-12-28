@@ -44,9 +44,33 @@ describe("hyperliquidInfo", () => {
     expect(error).toMatchObject({ status: 422, message: "Hyperliquid testnet rejected the request (422)" });
   });
 
+  it("fills and funding are read page by page: a full page that ends within one time loses nothing and repeats nothing", async () => {
+    const calls: Call[] = [];
+    // Three coins paid at each of 200 hours: page 1 (500 rows) ends after two of the three rows of hour 167.
+    const funding = Array.from({ length: 600 }, (_, i) => ({ time: Math.floor(i / 3), delta: { coin: `C${i % 3}`, usdc: "-0.1" } }));
+    // The user on both sides of one trade: one tid, two orders.
+    const fills = Array.from({ length: 2600 }, (_, i) => ({ time: Math.floor(i / 7), tid: Math.floor(i / 2), oid: i % 2 }));
+    const server = (rows: { time: number }[], limit: number) => (body: any) =>
+      rows.filter((r) => r.time >= body.startTime && r.time <= (body.endTime ?? 1e9)).slice(0, limit);
+    const r = hyperliquidReads({ fetch: fakeFetch(calls, (b) => (b.type === "userFunding" ? server(funding, 500)(b) : server(fills, 2000)(b))) });
+    expect(await r.userFunding("0xu", 0, 180)).toEqual(funding.slice(0, 543));
+    expect(await r.userFillsByTime("0xu", 0)).toEqual(fills);
+    expect(calls.map((c) => c.body)).toEqual([
+      { type: "userFunding", user: "0xu", startTime: 0, endTime: 180 },
+      { type: "userFunding", user: "0xu", startTime: 166, endTime: 180 },
+      { type: "userFillsByTime", user: "0xu", startTime: 0, aggregateByTime: false },
+      { type: "userFillsByTime", user: "0xu", startTime: 285, aggregateByTime: false },
+    ]);
+  });
+
+  it("a page full of rows of one time is an error, never a silent gap or an endless loop", async () => {
+    const page = Array.from({ length: 500 }, (_, i) => ({ time: 5, delta: { coin: `C${i}` } }));
+    await expect(hyperliquidReads({ fetch: fakeFetch([], () => page) }).userFunding("0xu", 5, 9)).rejects.toThrow("more than 500");
+  });
+
   it("named reads send the Hyperliquid request bodies", async () => {
     const calls: Call[] = [];
-    const r = hyperliquidReads({ fetch: fakeFetch(calls) });
+    const r = hyperliquidReads({ fetch: fakeFetch(calls, (b) => (b.type === "userFillsByTime" ? [] : {})) });
     await r.clearinghouseState("0xu");
     await r.spotClearinghouseState("0xu");
     await r.activeAssetData("0xu", "BTC");

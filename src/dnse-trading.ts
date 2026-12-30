@@ -218,11 +218,13 @@ export function connectDnseTrading(options: DnseTradingOptions) {
         const rows = await dnse.request({
           method: "GET", path: `/accounts/${accountNo}/orders`, query: { ...scope, pageIndex: index, pageSize: PAGE_SIZE },
           parse: (value) => {
-            if (!isRecord(value) || !Array.isArray(value.orders) || !isCount(value.totalPages) ||
+            // Sandbox takes no paging: it answers with the whole book and no page count.
+            const total = isRecord(value) ? value.totalPages ?? 1 : undefined;
+            if (!isRecord(value) || !Array.isArray(value.orders) || !isCount(total) ||
                 (value.pageIndex !== undefined && value.pageIndex !== index)) {
               throw invalidOrder();
             }
-            pages = value.totalPages;
+            pages = total;
             return value.orders.map((row: unknown) => parseOrder(row, accountNo, true));
           },
         });
@@ -301,7 +303,9 @@ export function connectDnseTrading(options: DnseTradingOptions) {
       return dnse.request({
         method: "GET", path: `/accounts/${accountNo}/orders/history`, query: { marketType: "STOCK", from: range.from, to: range.to },
         parse: (value) => {
-          if (!isRecord(value) || value.accountNo !== accountNo || value.marketType !== "STOCK" || !Array.isArray(value.data)) {
+          // Sandbox leaves the account and market out here, and ignores the range: today's orders come whatever is asked.
+          if (!isRecord(value) || (value.accountNo !== undefined && value.accountNo !== accountNo) ||
+              (value.marketType !== undefined && value.marketType !== "STOCK") || !Array.isArray(value.data)) {
             throw invalidOrder();
           }
           return value.data.map((row: unknown) => parseOrder(row, accountNo, false));

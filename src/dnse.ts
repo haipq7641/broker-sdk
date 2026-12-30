@@ -10,8 +10,8 @@ type DnseMethod = "GET" | "POST" | "PUT" | "DELETE";
 type DnseQuery = Record<string, string | number>;
 const VERSION = "2026-07-23";
 
-// The DNSE auth guide signs "date". The OpenAPI declares X-Aux-Date;
-// send the same timestamp in both headers pending Sandbox confirmation.
+// Signs "date" and sends Date alone: with X-Aux-Date beside it DNSE expects "x-aux-date" to be signed and refuses the request
+// (INVALID_SIGNATURE, seen on Sandbox 2026-12-30).
 export function signDnseRequest(
   options: DnseCredentials & { method: DnseMethod; path: string; date: Date; nonce: string },
 ): Headers {
@@ -21,7 +21,6 @@ export function signDnseRequest(
   const signature = encodeURIComponent(createHmac("sha256", apiSecret).update(signingString).digest("base64"));
   return new Headers({
     Date: timestamp,
-    "X-Aux-Date": timestamp,
     "X-API-Key": apiKey,
     "X-Signature": `Signature keyId="${apiKey}",algorithm="hmac-sha256",headers="(request-target) date",signature="${signature}",nonce="${nonce}"`,
     version: VERSION,

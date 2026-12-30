@@ -38,7 +38,9 @@ const isCount = (value: unknown): value is number => typeof value === "number" &
 
 function parseLoanPackages(value: unknown, symbol: string): DnseLoanPackage[] {
   const invalid = () => new Error("Invalid DNSE loan package response");
-  if (!isRecord(value) || value.symbol !== symbol || value.marketType !== "STOCK" || !Array.isArray(value.loanPackages)) {
+  // Sandbox does not repeat what was asked; an answer that does must be about this symbol.
+  if (!isRecord(value) || (value.symbol !== undefined && value.symbol !== symbol) ||
+      (value.marketType !== undefined && value.marketType !== "STOCK") || !Array.isArray(value.loanPackages)) {
     throw invalid();
   }
   const seen = new Set<number>();

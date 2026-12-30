@@ -32,23 +32,23 @@ function parseBalance(value: unknown) {
   return { totalCash: stock.totalCash, availableCash: stock.availableCash, totalDebt: stock.totalDebt };
 }
 
+/** The OpenAPI's `positions` with side NB or NS, or Sandbox's `deals` with BUY or SELL, null when nothing is held. */
 function parsePositions(value: unknown, accountNo: string) {
-  if (!isRecord(value) || !Array.isArray(value.positions)) {
-    throw new Error("Invalid DNSE stock positions response");
-  }
-  return value.positions.map((row: unknown) => {
+  const rows = isRecord(value) ? value.positions ?? (value.deals === null ? [] : value.deals) : undefined;
+  if (!Array.isArray(rows)) throw new Error("Invalid DNSE stock positions response");
+  return rows.map((row: unknown) => {
     if (!isRecord(row) || row.accountNo !== accountNo ||
         (row.marketType !== undefined && row.marketType !== "STOCK") ||
         typeof row.symbol !== "string" || !row.symbol ||
         !isAmount(row.openQuantity) || !Number.isSafeInteger(row.openQuantity) || row.openQuantity < 0 ||
         !isAmount(row.costPrice) || !isAmount(row.marketPrice) ||
-        (row.side !== "NB" && row.side !== "NS")) {
+        typeof row.side !== "string" || !["NB", "NS", "BUY", "SELL"].includes(row.side)) {
       throw new Error("Invalid DNSE stock position");
     }
     const id = typeof row.id === "string" && /^\d+$/.test(row.id) ? row.id :
       typeof row.id === "number" && Number.isSafeInteger(row.id) && row.id >= 0 ? String(row.id) : undefined;
     return {
-      id, symbol: row.symbol, short: row.side === "NS",
+      id, symbol: row.symbol, short: row.side === "NS" || row.side === "SELL",
       openQuantity: row.openQuantity, costPrice: row.costPrice, marketPrice: row.marketPrice,
     };
   });

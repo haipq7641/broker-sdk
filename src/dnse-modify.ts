@@ -12,6 +12,8 @@ import type { Mode } from "./modes.js";
 //   order and places a new one, so `id` may be a new id (or the same one, as the YAML example shows). The id is returned as given and
 //   the status is `unknown` with an empty `rawStatus` when DNSE does not report one: read the order for the real status.
 // - cancel reply: the whole order, PendingCancel (the exchange confirms later; a partly filled order cancels its unfilled rest).
+//   Sandbox answers 204 with nothing instead, so the order is then read, once.
+// - Sandbox has no replace: PUT answers 405.
 
 type Options = {
   credentials: { apiKey: string; apiSecret: string };
@@ -44,17 +46,17 @@ export function connectDnseModify({ credentials, accountNo, mode = "demo", fetch
   };
 
   /** Sends one request. A 4xx other than 408 is DNSE's refusal (DnseHttpError); everything else that is not a readable order is unknown. */
-  async function send(
-    method: "PUT" | "DELETE",
-    tradingToken: string,
+  async function send<T>(
+    method: "GET" | "PUT" | "DELETE",
+    tradingToken: string | undefined,
     orderId: string,
     body: { price: number; quantity: number } | undefined,
-    decode: (value: unknown) => DnseOrder,
-  ): Promise<DnseOrder> {
+    decode: (value: unknown) => T,
+  ): Promise<T> {
     const dnse = await client();
     try {
       return await dnse.request({
-        method, path: `/accounts/${accountNo}/orders/${orderId}`, query: SCOPE, ...(body ? { body } : {}), tradingToken,
+        method, path: `/accounts/${accountNo}/orders/${orderId}`, query: SCOPE, ...(body ? { body } : {}), ...(tradingToken ? { tradingToken } : {}),
         parse: (value) => {
           try {
             return decode(value);
@@ -100,10 +102,16 @@ export function connectDnseModify({ credentials, accountNo, mode = "demo", fetch
     async cancelOrder(tradingToken: string, orderId: string): Promise<DnseOrder> {
       if (!tradingToken) throw new Error("Invalid DNSE order change");
       checkId(orderId);
-      return send("DELETE", tradingToken, orderId, undefined, (value) => {
+      const decode = (value: unknown) => {
         const order = parseOrder(value, accountNo, true);
         if (order.id !== orderId) throw new Unreadable();
         return order;
+      };
+      const answer = await send("DELETE", tradingToken, orderId, undefined, (value) => (value === undefined ? undefined : decode(value)));
+      if (answer) return answer;
+      // DNSE took the cancel, so a read that fails says nothing about it: never a refusal.
+      return send("GET", undefined, orderId, undefined, decode).catch((error: unknown) => {
+        throw error instanceof DnseHttpError ? new DnseUnknownResultError("response") : error;
       });
     },
   };

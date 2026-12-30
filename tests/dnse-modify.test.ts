@@ -59,7 +59,6 @@ describe("DNSE replace order", () => {
     const signed = `(request-target): put /accounts/${accountNo}/orders/1631\ndate: ${date}\nnonce: ${nonce}`;
     expect(decodeURIComponent(signature)).toBe(createHmac("sha256", "fixture-secret").update(signed).digest("base64"));
     expect(header(call, "X-API-Key")).toBe("fixture-key");
-    expect(header(call, "X-Aux-Date")).toBe(date);
   });
 
   test("answers with the order DNSE holds now: a new id as a string, and no status when DNSE does not report one", async () => {

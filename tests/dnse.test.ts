@@ -13,7 +13,8 @@ describe("DNSE REST", () => {
       nonce: "26c4b530cf12427d95bf691e39aa8d74",
     });
     expect(signature.get("Date")).toBe("Fri, 15 May 2026 07:11:30 +0000");
-    expect(signature.get("X-Aux-Date")).toBe(signature.get("Date"));
+    // Beside Date it would have to be the signed one: Sandbox refuses the request (INVALID_SIGNATURE).
+    expect(signature.has("X-Aux-Date")).toBe(false);
     expect(signature.get("X-Signature")).toBe(
       'Signature keyId="fixture-key",algorithm="hmac-sha256",headers="(request-target) date",signature="ANyHlWziCnwL8QNdHRXUXVP6l9Ika9sn7NKwMHxckec%3D",nonce="26c4b530cf12427d95bf691e39aa8d74"',
     );

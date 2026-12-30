@@ -3,7 +3,8 @@ import { subscribeDnseStream, type DnseStreamStatus } from "./dnse-stream.js";
 import { type DnseOrder, parseOrder } from "./dnse-trading.js";
 
 // DNSE's Trading Data WebSocket: the `order.STOCK.json` and `position.STOCK.json` channels carry every subaccount of the API key
-// (they take no symbols), so the caller scopes by `accountNo`. Both are bare payloads: no `T`, no `action`.
+// (they take no symbols), so the caller scopes by `accountNo`. DNSE documents bare payloads; Sandbox wraps them, as
+// `{ T: "do", order }` and `{ T: "dp", position }`.
 // Events only report; the order book and positions over REST stay the truth to read again after a gap.
 
 export type DnsePosition = {
@@ -54,12 +55,15 @@ function parsePosition(row: Record<string, unknown>): DnsePosition | undefined {
 
 /**
  * A message from the order or position channel as an event. `undefined` for what this module does not follow: conditional (STOP, OCO)
- * orders, derivatives and any other message. Orders are told from positions by their fields, as the payloads carry no type tag.
+ * orders, derivatives and any other message. Bare orders are told from positions by their fields, as they carry no type tag.
  */
-export function parseDnseEvent(message: unknown): DnseEvent | undefined {
-  if (!isRecord(message)) return undefined;
-  const isOrder = typeof message.orderStatus === "string";
-  if (!isOrder && !("openQuantity" in message && "costPrice" in message)) return undefined;
+export function parseDnseEvent(received: unknown): DnseEvent | undefined {
+  if (!isRecord(received)) return undefined;
+  const wrapped = received.T === "do" ? received.order : received.T === "dp" ? received.position : undefined;
+  if ((received.T === "do" || received.T === "dp") && !isRecord(wrapped)) return { kind: "unparsed" };
+  const message = isRecord(wrapped) ? wrapped : received;
+  const isOrder = received.T === "do" || typeof message.orderStatus === "string";
+  if (!isOrder && received.T !== "dp" && !("openQuantity" in message && "costPrice" in message)) return undefined;
   if (message.marketType !== undefined && message.marketType !== "STOCK") return undefined;
   if (isOrder && message.orderCategory !== undefined && message.orderCategory !== "NORMAL") return undefined;
   const { accountNo } = message;

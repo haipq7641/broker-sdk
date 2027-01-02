@@ -27,6 +27,23 @@ describe("Position liquidation price", () => {
     expect(perps?.positions[1]).not.toHaveProperty("liquidationPrice");
   });
 
+  it("Hyperliquid: the leverage and margin mode come with the position, and are left out when it has none", () => {
+    const [perps] = hyperliquid.normalize({
+      address: ADDRESS,
+      perps: {
+        assetPositions: [
+          { position: { coin: "BTC", szi: "1", leverage: { type: "isolated", value: 20 } } },
+          { position: { coin: "ETH", szi: "1" } },
+        ],
+      },
+      spot: {},
+      fills: [],
+    });
+    expect(perps?.positions[0]).toMatchObject({ leverage: 20, marginMode: "isolated" });
+    expect(perps?.positions[1]).not.toHaveProperty("leverage");
+    expect(perps?.positions[1]).not.toHaveProperty("marginMode");
+  });
+
   it("Binance futures: read from positionRisk's liquidationPrice; 0 leaves it out", () => {
     const [, futures] = binance.normalize({
       account: { balances: [] },

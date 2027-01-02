@@ -22,7 +22,7 @@ type HlClearinghouseState = {
   withdrawable?: string;
   /** KVN fork: liquidationPx is null when the position has no liquidation price. */
   assetPositions?: {
-    position?: { coin?: string; szi?: string; positionValue?: string; entryPx?: string; liquidationPx?: string | null };
+    position?: { coin?: string; szi?: string; positionValue?: string; entryPx?: string; liquidationPx?: string | null; leverage?: { type?: string; value?: number } };
   }[];
 };
 type HlSpotState = {
@@ -85,6 +85,8 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
     // KVN fork: Hyperliquid reports the entry price as entryPx.
     const averageEntryPrice = asFiniteNumber(position.entryPx);
     const liquidationPrice = asFiniteNumber(position.liquidationPx);
+    const leverage = asFiniteNumber(position.leverage?.value);
+    const marginMode = position.leverage?.type;
     // Perp positions are perpetual futures, whatever the underlying coin.
     perpsPositions.push({
       symbol: position.coin,
@@ -93,6 +95,8 @@ const normalize = (raw: HyperliquidRaw): Account[] => {
       ...(averageEntryPrice !== undefined ? { averageEntryPrice } : {}),
       assetClass: "futures",
       ...(liquidationPrice !== undefined ? { liquidationPrice } : {}),
+      ...(leverage ? { leverage } : {}),
+      ...(marginMode === "cross" || marginMode === "isolated" ? { marginMode } : {}),
     });
   }
 
